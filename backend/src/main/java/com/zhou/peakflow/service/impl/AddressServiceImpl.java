@@ -18,17 +18,12 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 
-/**
- * 收货地址服务实现
- */
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class AddressServiceImpl extends ServiceImpl<AddressMapper, Address> implements AddressService {
-
     private final AddressMapper addressMapper;
 
-    /** 默认地址标识：1-默认，0-非默认 */
     private static final int IS_DEFAULT_YES = 1;
     private static final int IS_DEFAULT_NO = 0;
 
@@ -65,7 +60,6 @@ public class AddressServiceImpl extends ServiceImpl<AddressMapper, Address> impl
         return address;
     }
 
-    // 新增地址
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void addAddress(AddAddressDto addressDto, Long userId) {
@@ -74,7 +68,6 @@ public class AddressServiceImpl extends ServiceImpl<AddressMapper, Address> impl
         }
         log.info("新增地址，userId={}", userId);
 
-        // 1. 应用层重复校验（拦截绝大多数重复提交）
         LambdaQueryWrapper<Address> wrapper = new LambdaQueryWrapper<>();
         wrapper.eq(Address::getUserId, userId)
                 .eq(Address::getReceiverName, addressDto.getReceiverName())
@@ -90,10 +83,9 @@ public class AddressServiceImpl extends ServiceImpl<AddressMapper, Address> impl
         Address address = new Address();
         BeanUtils.copyProperties(addressDto, address);
         address.setUserId(userId);
-        // 显式置为"非默认"，避免依赖数据库默认值 / 出现 null
+
         address.setIsDefault(IS_DEFAULT_NO);
 
-        // 2. 保存，唯一键兜底并发
         try {
             this.save(address);
         } catch (DuplicateKeyException e) {
@@ -157,7 +149,6 @@ public class AddressServiceImpl extends ServiceImpl<AddressMapper, Address> impl
         log.info("删除地址成功，id={}, userId={}, wasDefault={}", id, userId, wasDefault);
     }
 
-    // 单条 SQL 原子切换，避免并发下出现多个默认地址
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void setDefaultAddress(Long id, Long userId) {
@@ -177,7 +168,6 @@ public class AddressServiceImpl extends ServiceImpl<AddressMapper, Address> impl
             throw new BusinessException(ResultCode.ADDRESS_NOT_BELONG_USER);
         }
 
-        // 已经是默认地址，幂等返回
         if (address.getIsDefault() != null && address.getIsDefault() == IS_DEFAULT_YES) {
             log.info("地址已经是默认地址，无需重复设置，id={}", id);
             return;

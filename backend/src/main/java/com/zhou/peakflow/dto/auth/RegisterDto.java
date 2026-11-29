@@ -6,10 +6,8 @@ import javax.validation.constraints.Pattern;
 
 import static com.zhou.peakflow.constant.RegularPatterns.*;
 
-/** 用户注册入参（手机号、昵称为选填） */
 @Data
 public class RegisterDto {
-
     @NotBlank(message = "用户名不能为空")
     @Pattern(regexp = USERNAME, message = "用户名格式：2-20位字母、数字、下划线、中文")
     private String username;
@@ -26,5 +24,4 @@ public class RegisterDto {
     private String phone;
 
     private String nickname;
-
 }

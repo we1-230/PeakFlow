@@ -41,14 +41,10 @@ import static com.zhou.peakflow.constant.OrderConstants.SECKILL_ORDER_NO_PREFIX;
 import static com.zhou.peakflow.constant.RedisKeyConstant.SECKILL_RESULT;
 import static com.zhou.peakflow.constant.RedisKeyConstant.SECKILL_STOCK;
 
-/**
- * 秒杀订单事务内核：落库事务 + 流水线公共组件（超时消息、结果回写）
- */
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class SeckillOrderTxService {
-
     private final ProductMapper productMapper;
     private final OrderMapper orderMapper;
     private final OrderItemMapper orderItemMapper;
@@ -59,7 +55,6 @@ public class SeckillOrderTxService {
 
     private static final String LOG_PREFIX = "【秒杀事务】";
 
-    // 库存回补 Lua：仅当 Key 存在时 INCRBY
     private DefaultRedisScript<Long> stockRestoreScript;
 
     @PostConstruct
@@ -70,10 +65,10 @@ public class SeckillOrderTxService {
                 new ClassPathResource("lua/seckill_stock_restore.lua")));
     }
 
-    // 落库事务：DB 权威校验 → 扣库存 → 订单 + 明细，任何一步失败整体回滚（由外层 Bean 代理调用，事务生效）
+    // DB 权威校验 + 条件扣库存 + 写订单/明细
+    // 唯一索引 uk_seckill_user_product 兜底一人一单
     @Transactional(rollbackFor = Exception.class)
     public Order createSeckillOrder(Long userId, Long productId, Long addressId) {
-        // 1. DB 权威读：下单价格、活动时间、上架状态以数据库为准（缓存只做入口快速失败）
         Product product = productMapper.selectById(productId);
         if (product == null) {
             throw new BusinessException("商品不存在");
@@ -91,31 +86,27 @@ public class SeckillOrderTxService {
             throw new BusinessException("秒杀时间不在有效期内");
         }
 
-        // 2. 地址归属校验
         Address address = addressService.getById(addressId);
         if (address == null || !address.getUserId().equals(userId)) {
             throw new BusinessException("收货地址不合法");
         }
 
-        // 3. 扣减秒杀库存（seckill_stock > 0 兜底防超卖）
         int rows = productMapper.decreaseSeckillStockDirect(productId);
         if (rows == 0) {
             throw new BusinessException("库存不足");
         }
 
-        // 4. 落库订单 + 明细
         Order order = buildSeckillOrder(userId, product, address);
         try {
             orderMapper.insert(order);
         } catch (DuplicateKeyException e) {
-            // 数据库级「一人一单」兜底。
             if (isSeckillSlotConflict(e)) {
                 log.warn("{}【限购兜底】数据库唯一索引拦下重复抢购，userId={}, productId={}",
                         LOG_PREFIX, userId, productId);
-                // 「该用户确实已占过名额」，从而不释放购买权门闩（详见 SeckillConsumer）
+
                 throw new BusinessException(ResultCode.SECKILL_REPEAT, "您已参与过该秒杀活动");
             }
-            // 其他唯一键冲突（如 uk_order_no 订单号重复）属系统问题，
+
             throw e;
         }
         orderItemMapper.insert(buildSeckillOrderItem(order, product));
@@ -125,7 +116,6 @@ public class SeckillOrderTxService {
         return order;
     }
 
-    // 发送秒杀订单超时延迟消息（10 分钟档，比普通订单 30 分钟更短：秒杀库存稀缺占用成本高）
     public void sendSeckillTimeoutDelayMessage(Long orderId) {
         rocketMQTemplate.syncSend(
                 OrderConstants.ORDER_TIMEOUT_TOPIC,
@@ -137,7 +127,6 @@ public class SeckillOrderTxService {
                 LOG_PREFIX, orderId, SeckillConstants.SECKILL_TIMEOUT_DELAY_LEVEL);
     }
 
-    // 写入秒杀成功结果（供前端轮询）
     public void writeSuccessResult(String requestId, Long orderId, String orderNo) {
         SeckillResultVo vo = SeckillResultVo.success(orderId, orderNo);
         stringRedisTemplate.opsForValue().set(resultKey(requestId),
@@ -145,7 +134,6 @@ public class SeckillOrderTxService {
         log.info("{}写入秒杀成功结果，requestId={}, orderId={}", LOG_PREFIX, requestId, orderId);
     }
 
-    // 写入秒杀失败结果（供前端轮询）
     public void writeFailResult(String requestId, String reason) {
         SeckillResultVo vo = SeckillResultVo.fail(reason);
         stringRedisTemplate.opsForValue().set(resultKey(requestId),
@@ -153,26 +141,14 @@ public class SeckillOrderTxService {
         log.info("{}写入秒杀失败结果，requestId={}, reason={}", LOG_PREFIX, requestId, reason);
     }
 
-    // 回补 Redis 秒杀库存预扣（仅当 Key 存在时 INCRBY：Key 过期后凭空回补会制造幽灵库存）
     public void rollbackRedisStock(Long productId, Integer quantity) {
         stringRedisTemplate.execute(stockRestoreScript,
                 Collections.singletonList(SECKILL_STOCK + ":" + productId),
                 String.valueOf(quantity));
     }
 
-    /** 秒杀限购唯一索引名：必须与 sql/seckill_limit_per_user_uk.sql 保持一致 */
     private static final String UK_SECKILL_USER_PRODUCT = "uk_seckill_user_product";
 
-    /**
-     * 判断唯一键冲突是否来自「秒杀限购」索引。
-     *
-     * {@code order} 表上有两个唯一键：{@code uk_order_no}（订单号）与
-     * {@code uk_seckill_user_product}（一人一单），二者抛出的都是
-     * {@code DuplicateKeyException}，只能靠错误消息里的索引名区分。
-     *
-     * 必须区分的原因：订单号重复是系统问题（生成器异常，应当重试/告警），
-     * 重复抢购是业务终态（应当直接拒绝、不重试），两者处置完全相反。
-     */
     private boolean isSeckillSlotConflict(DuplicateKeyException e) {
         String message = e.getMostSpecificCause().getMessage();
         return message != null && message.contains(UK_SECKILL_USER_PRODUCT);
@@ -191,9 +167,6 @@ public class SeckillOrderTxService {
         order.setUserId(userId);
         order.setAddressId(address.getId());
 
-        // 收货人快照：与普通订单一样，下单那一刻把地址固化进订单。
-        //   之前这里漏了，导致秒杀订单的收货信息全为空 —— 订单详情拼出来的地址是空的，
-        //   后续发货也没有收货人可寄。秒杀只是"怎么抢"不同，"卖给谁"必须与普通订单同口径。
         order.setReceiverName(address.getReceiverName());
         order.setReceiverPhone(address.getReceiverPhone());
         order.setReceiverProvince(address.getProvince());
@@ -206,7 +179,7 @@ public class SeckillOrderTxService {
         order.setStatus(OrderStatus.WAIT_PAY.getCode());
         order.setOrderType(ORDER_TYPE_SECKILL);
         order.setIsSeckill(SeckillFlag.YES.getCode());
-        // 秒杀商品 ID：唯一索引 uk_seckill_user_product 的组成部分，一人一单的数据库级依据
+
         order.setSeckillProductId(product.getId());
         order.setVersion(0);
         return order;

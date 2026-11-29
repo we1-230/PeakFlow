@@ -4,10 +4,8 @@ import javax.validation.constraints.*;
 import lombok.Data;
 import java.math.BigDecimal;
 
-/** 普通商品修改入参（秒杀商品走 UpdateSeckillProductDto） */
 @Data
 public class UpdateProductDto {
-
     @NotNull(message = "商品ID不能为空")
     @Min(value = 1, message = "商品ID必须大于0")
     private Long id;

@@ -8,13 +8,8 @@ import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
-/**
- * 商品分类 Mapper（删除与下架均带"分类下无商品"校验，避免脏引用）
- */
 @Mapper
 public interface CategoryMapper extends BaseMapper<Category> {
-
-    // 仅当目标状态为启用，或分类下已无商品时才允许
     @Update("""
         UPDATE category c
         SET c.name = #{name},
@@ -49,7 +44,6 @@ public interface CategoryMapper extends BaseMapper<Category> {
             """)
     int deleteCategoryIfNoProduct(@Param("id") Long id);
 
-    // 分类总数（未删除）
     @Select("SELECT COUNT(*) FROM category WHERE deleted = 0")
     Long countAllCategories();
 }

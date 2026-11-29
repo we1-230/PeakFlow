@@ -27,23 +27,19 @@ import javax.validation.Valid;
 import java.util.List;
 import java.util.stream.Collectors;
 
-/**
- * 订单控制器
- */
 @Slf4j
 @RestController
 @RequestMapping("/order")
 @RequiredArgsConstructor
 @Tag(name = "订单管理", description = "订单相关接口")
 public class OrderController extends BaseController {
-
     private final OrderService orderService;
     private final CartService cartService;
     private final AddressService addressService;
     private final JwtUtil jwtUtil;
-    /** 支付服务：发起支付走它（支付入账只允许第三方回调触发） */
+
     private final PayService payService;
-    /** 退款服务：退款走"申请 → 审核 → 第三方退款 → 回调入账"，不再直接改订单状态 */
+
     private final RefundService refundService;
 
     @PostMapping("/create")
@@ -74,7 +70,6 @@ public class OrderController extends BaseController {
             }
 
             return Result.success(order);
-
     }
 
     @PostMapping("/cancel/{orderId}")
@@ -103,7 +98,6 @@ public class OrderController extends BaseController {
                                     @RequestBody(required = false) @Valid ApplyRefundDto dto) {
         Long userId = getUserIdFromToken(token);
 
-        // 路径参数优先级高于 body：以 URL 上的 orderId 为准，避免两者不一致时出现歧义
         if (dto == null) {
             dto = new ApplyRefundDto();
         }
@@ -124,7 +118,6 @@ public class OrderController extends BaseController {
 
             orderService.confirmReceipt(userId, orderId);
             return Result.success("确认收货成功");
-
     }
 
     @GetMapping("/detail/{orderId}")
@@ -136,7 +129,6 @@ public class OrderController extends BaseController {
 
             OrderVo orderVo = orderService.getOrderDetail(userId, orderId);
             return Result.success(orderVo);
-
     }
 
     @PostMapping("/list")
@@ -149,10 +141,8 @@ public class OrderController extends BaseController {
 
             PageVo<OrderVo> page = orderService.getUserOrders(userId, queryDto);
             return Result.success(page);
-
     }
 
-    // 管理员：更新订单（发货 / 改物流信息）
     @PreAuthorize("hasAuthority('order:ship')")
     @PutMapping("/admin/update")
     @Operation(summary = "管理员更新订单（发货等）")
@@ -162,7 +152,7 @@ public class OrderController extends BaseController {
 
         try {
             Long operatorId = getUserIdFromToken(token);
-            // 注意：这里必须先用 removeTokenPrefix 剥掉 "Bearer " 前缀。
+
             String operatorName = jwtUtil.getUsernameFromToken(jwtUtil.removeTokenPrefix(token));
 
             orderService.adminUpdateOrder(updateOrderDto, operatorId, operatorName);
@@ -177,7 +167,6 @@ public class OrderController extends BaseController {
         }
     }
 
-    // 管理员：根据条件查询订单列表
     @PreAuthorize("hasAuthority('order:read')")
     @PostMapping("/admin/list")
     @Operation(summary = "管理员查询订单列表")
@@ -187,6 +176,5 @@ public class OrderController extends BaseController {
 
             PageVo<OrderVo> page = orderService.adminListOrders(queryDto);
             return Result.success(page);
-
     }
 }

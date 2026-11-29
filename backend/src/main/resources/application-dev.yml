@@ -34,10 +34,11 @@ spring:
     username: ${DB_USERNAME:}
     password: ${DB_PASSWORD:}
     hikari:
-      maximum-pool-size: 30
-      minimum-idle: 10
+      # 压测调到50：单机秒杀链路每请求DB访问1~2次, 30连接在200并发下会排队
+      maximum-pool-size: 50
+      minimum-idle: 20
       connection-timeout: 3000
-      idle-timeout: 600000 # 10分钟空闲连接销毁
+      idle-timeout: 600000
       max-lifetime: 1800000
       validation-timeout: 2000
       leak-detection-threshold: 5000
@@ -57,4 +58,5 @@ logging:
     path: ${LOG_PATH:./logs/dev}
   level:
     root: ${LOG_LEVEL_ROOT:INFO}
-    com.zhou.peakflow: ${LOG_LEVEL_APP:DEBUG}
+    # 默认INFO：压测时DEBUG会把每条请求打成多行，磁盘IO成为瓶颈；排查问题时用 LOG_LEVEL_APP=DEBUG 临时打开
+    com.zhou.peakflow: ${LOG_LEVEL_APP:INFO}

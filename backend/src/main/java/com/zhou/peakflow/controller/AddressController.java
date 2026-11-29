@@ -12,21 +12,14 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.web.bind.annotation.*;
 import java.util.List;
 
-/**
- * 收货地址控制器
- */
 @Slf4j
 @RestController
 @RequestMapping("/address")
 @RequiredArgsConstructor
 @Tag(name = "地址管理", description = "收货地址相关接口")
 public class AddressController extends BaseController  {
-
     private final AddressService addressService;
 
-
-
-    // 无缓存，直查 DB —— 需要限流保护
     @GetMapping("/list")
     public Result<List<Address>> list(@RequestHeader("Authorization") String token) {
         log.info("获取地址列表请求");
@@ -36,7 +29,6 @@ public class AddressController extends BaseController  {
         return Result.success(addresses);
     }
 
-    // 无缓存，直查 DB —— 需要限流保护
     @GetMapping("/default")
     public Result<Address> getDefault(@RequestHeader("Authorization") String token) {
         log.info("获取默认地址请求");
@@ -82,7 +74,6 @@ public class AddressController extends BaseController  {
     @PutMapping("/default/{id}")
     public Result<Void> setDefault(@RequestHeader("Authorization") String token,
                                    @PathVariable Long id) {
-
         log.info("设置默认地址请求，id={}", id);
         Long userId = getUserIdFromToken(token);
 

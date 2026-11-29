@@ -4,15 +4,12 @@ import com.zhou.peakflow.pojo.User;
 import lombok.Builder;
 import lombok.Data;
 
-/** 登录成功响应（JWT 与用户信息，不含密码） */
 @Data
 public class LoginResponseDto {
-
-    // JWT token
     private String token;
-    // token类型：Bearer
+
     private String tokenType;
-    // 用户信息
+
     private UserInfo user;
 
     public LoginResponseDto(String token, User user) {
@@ -21,7 +18,6 @@ public class LoginResponseDto {
         this.user = new UserInfo(user.getId(), user.getUsername(), user.getNickname(), user.getEmail(), user.getPhone(), user.getAvatar(), user.getStatus());
     }
 
-    /** 精简用户信息 */
     @Data
     @Builder
     public static class UserInfo {

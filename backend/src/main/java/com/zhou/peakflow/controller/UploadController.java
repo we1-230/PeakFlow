@@ -10,16 +10,11 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
-
-/**
- * 文件上传控制器
- */
 @Slf4j
 @RestController
 @RequestMapping("/upload")
 @RequiredArgsConstructor
 public class UploadController {
-
     private final OssUploadService ossUploadService;
 
     @PreAuthorize("hasAuthority('file:upload')")

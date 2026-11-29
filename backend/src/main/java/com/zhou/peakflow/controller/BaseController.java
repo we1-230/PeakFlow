@@ -7,13 +7,9 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
-/**
- * 控制器基类：从 Authorization 头解析用户 ID，供各业务控制器复用
- */
 @Component
 @Slf4j
 public class BaseController {
-
     @Autowired
     private JwtUtil jwtUtil;
 

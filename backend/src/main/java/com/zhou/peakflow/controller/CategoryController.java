@@ -15,15 +15,11 @@ import java.util.List;
 
 import static com.zhou.peakflow.constant.RedisKeyConstant.PRODUCT_CATEGORY;
 
-/**
- * 商品分类控制器
- */
 @Slf4j
 @RestController
 @RequestMapping("/category")
 @RequiredArgsConstructor
 public class CategoryController extends BaseController{
-
     private final CategoryService categoryService;
 
     private final StringRedisTemplate stringRedisTemplate;
@@ -38,14 +34,12 @@ public class CategoryController extends BaseController{
     @PreAuthorize("hasAuthority('category:manage')")
     @PostMapping("/add")
     public Result<Void> addCategory(@Valid @RequestBody AddCategoryDto categoryDto) {
-        // 走代理调用，事务生效
         categoryService.addCategory(categoryDto);
 
         try {
             stringRedisTemplate.delete(PRODUCT_CATEGORY);
         } catch (Exception e) {
             log.error("删除缓存失败，key={}", PRODUCT_CATEGORY, e);
-            // 不抛异常，不影响前端
         }
         return Result.success("新增成功");
     }
@@ -53,10 +47,8 @@ public class CategoryController extends BaseController{
     @PreAuthorize("hasAuthority('category:manage')")
     @PutMapping("/update")
     public Result<Void> updateCategory(@Valid @RequestBody UpdateCategoryDto categoryDto) {
-        // 1. 事务方法
         categoryService.updateCategory(categoryDto);
 
-        // 2. 事务提交后删缓存
         try {
             stringRedisTemplate.delete(PRODUCT_CATEGORY);
         }catch (Exception e){
@@ -73,7 +65,6 @@ public class CategoryController extends BaseController{
         log.info("删除分类请求，id={}", id);
         categoryService.deleteCategory(id);
 
-        // 2. 事务提交后，删除缓存
         try{
         Boolean deleted = stringRedisTemplate.delete(PRODUCT_CATEGORY);}
         catch (Exception e){

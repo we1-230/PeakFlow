@@ -21,26 +21,20 @@ import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-/**
- * 支付事务服务（内层）
- */
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class PayTxService {
-
     private final PayRecordMapper payRecordMapper;
     private final OrderMapper orderMapper;
     private final MockPayProperties mockPayProperties;
 
     private static final String LOG_PREFIX = "【支付事务】";
 
-    // 事务内：校验订单 → 查/创建支付单 → 拼接收银台 URL
     @Transactional(rollbackFor = Exception.class)
     public PrepayVo doPrepay(Long userId, Long orderId) {
         log.info("{}发起支付，userId={}, orderId={}", LOG_PREFIX, userId, orderId);
 
-        // 1. 校验订单存在且属于当前用户
         Order order = orderMapper.selectById(orderId);
         if (order == null) {
             throw new BusinessException(ResultCode.ORDER_NOT_FOUND);
@@ -49,14 +43,12 @@ public class PayTxService {
             throw new BusinessException(ResultCode.ORDER_NO_PERMISSION);
         }
 
-        // 2. 校验订单状态：只有「待付款」才能发起支付
         if (!OrderStatus.canPay(order.getStatus())) {
             OrderStatus current = OrderStatus.fromCode(order.getStatus());
             throw new BusinessException("订单当前状态不允许支付："
                     + (current == null ? "未知" : current.getDesc()));
         }
 
-        // 3. 幂等：该订单若已存在"待支付"的支付单，直接复用
         PayRecord exist = payRecordMapper.selectWaitPayByOrderId(orderId);
         if (exist != null) {
             log.info("{}订单已存在待支付单，直接复用，outTradeNo={}",
@@ -64,7 +56,6 @@ public class PayTxService {
             return buildPrepayVo(exist);
         }
 
-        // 4. 创建支付单
         PayRecord record = new PayRecord();
         record.setOutTradeNo(generateOutTradeNo(order));
         record.setOrderId(order.getId());
@@ -86,7 +77,6 @@ public class PayTxService {
         return "PAY" + order.getOrderNo() + "-" + System.currentTimeMillis();
     }
 
-    // 组装返回给前端的收银台信息（含商户签名）
     private PrepayVo buildPrepayVo(PayRecord record) {
         long timestamp = System.currentTimeMillis();
 

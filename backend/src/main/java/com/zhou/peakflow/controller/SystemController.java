@@ -11,20 +11,13 @@ import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-/**
- * 系统信息控制器
- */
 @Slf4j
 @RestController
 @RequestMapping("/system")
 public class SystemController {
-
     @Value("${spring.profiles.active:dev}")
     private String activeProfile;
 
-    /**
-     * 版本信息：部署后用来确认线上跑的是哪个版本、哪个环境
-     */
     @GetMapping("/version")
     public Result<Map<String, Object>> version() {
         Map<String, Object> info = new LinkedHashMap<>();

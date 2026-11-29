@@ -24,16 +24,12 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
-/**
- * 管理员控制器
- */
 @Slf4j
 @Data
 @RestController
 @RequestMapping("/admin")
 @RequiredArgsConstructor
 public class AdminController extends BaseController{
-
     private final UserService userService;
     private final JwtUtil jwtUtil;
     private final UserMapper userMapper;
@@ -90,11 +86,10 @@ public class AdminController extends BaseController{
         }
 
         String newPassword = userService.resetPassword(userId);
-        // 注意：必须用 success(message, data) 重载，否则 Result.success(String) 会把密码当 message 返回
+
         return Result.success("密码重置成功，请尽快告知用户", newPassword);
     }
 
-    // 后台仪表盘统计（总览数据）
     @PreAuthorize("hasAuthority('stats:view')")
     @GetMapping("/dashboard/stats")
     public Result<DashboardStatsVo> dashboardStats() {
@@ -115,7 +110,6 @@ public class AdminController extends BaseController{
         vo.setTodayOrders(orderMapper.countTodayOrders());
         vo.setTodayGmv(orderMapper.sumTodayGmv());
 
-        // 订单状态分布
         List<Map<String, Object>> dist = orderMapper.selectOrderStatusDist();
         List<DashboardStatsVo.OrderStatusDist> distList = new ArrayList<>();
         if (dist != null) {
@@ -131,7 +125,6 @@ public class AdminController extends BaseController{
         }
         vo.setOrderStatusDist(distList);
 
-        // 近7日趋势
         List<Map<String, Object>> trend = orderMapper.selectTrend7();
         List<DashboardStatsVo.TrendItem> trendList = new ArrayList<>();
         if (trend != null) {
@@ -148,12 +141,5 @@ public class AdminController extends BaseController{
         vo.setTrend7(trendList);
 
         return Result.success(vo);
-    }
-
-    // 管理员限流检查
-    private void checkAdminRateLimit(String token) {
-        // 从 Token 中获取管理员 ID（先去掉 "Bearer " 前缀，避免 parseToken 报 token无效）
-        Long adminId = jwtUtil.getUserIdFromToken(jwtUtil.removeTokenPrefix(token));
-
     }
 }

@@ -43,14 +43,10 @@ import java.util.stream.Collectors;
 import static com.zhou.peakflow.constant.CacheExpireConstants.*;
 import static com.zhou.peakflow.constant.RedisKeyConstant.*;
 
-/**
- * 订单服务实现
- */
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements OrderService {
-
     private final OrderMapper orderMapper;
     private final OrderItemMapper orderItemMapper;
     private final ProductService productService;
@@ -60,20 +56,16 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
     private final OrderNoGenerator orderNoGenerator;
     private final StringRedisTemplate stringRedisTemplate;
     private final OrderOperationLogMapper orderOperationLogMapper;
-    /** 支付流水 Mapper：订单取消/超时关单时要同步关闭关联的支付单 */
+
     private final PayRecordMapper payRecordMapper;
-    // 退款单 Mapper
+
     private final RefundRecordMapper refundRecordMapper;
 
-    /** 下单风控参数（待付款订单配额、惯犯惩罚等），见 application.yml 的 order-risk 段 */
     private final OrderRiskProperties orderRiskProperties;
 
-    /** 秒杀服务：订单取消/超时关单/退款时回补 Redis 秒杀库存预扣 */
     private final SeckillOrderService seckillOrderService;
 
     private static final String LOG_PREFIX = "【订单服务】";
-
-    // ---- 创建订单 ----
 
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -81,29 +73,21 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         log.info("{}创建订单，userId={}, addressId={}",
                 LOG_PREFIX, userId, createOrderDto.getAddressId());
 
-        // ---- 全部"拒绝性校验"排在第一个写操作之前 ----
-
-        // 1.  参数校验
         validateOrderItems(createOrderDto.getItems());
         Address address = validateAddress(userId, createOrderDto.getAddressId());
 
-        // 2.  幂等：防"同一个请求"重复提交（Redis 不可用时降级放行）
         String submitLockKey = tryAcquireSubmitLock(userId, createOrderDto.getItems());
 
         boolean orderCreated = false;
         try {
-            // 3.  风控配额：单用户"待付款订单数"上限 —— 防恶意下单占库存
             checkUserUnpaidQuota(userId);
 
-            // 4.  扣库存（第一个写操作）
             List<OrderItem> orderItems = new ArrayList<>();
             BigDecimal totalAmount = processProducts(createOrderDto.getItems(), orderItems);
 
-            // 5.  落库
             Order order = buildAndSaveOrder(userId, createOrderDto, totalAmount, orderItems, address);
             orderCreated = true;
 
-            // 6.  超时关单的延迟消息（发送失败不影响下单，只告警人工兜底关单）
             try {
                 sendOrderTimeoutDelayMessage(order.getId());
             } catch (Exception e) {
@@ -114,10 +98,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             log.info("{}订单创建成功，orderId={}, orderNo={}",
                     LOG_PREFIX, order.getId(), order.getOrderNo());
             return order;
-
         } catch (RuntimeException e) {
-            // 下单失败要释放防重 key，否则用户会被"锁"满 10 秒才能重试
-            // （setIfAbsent 是在下单成功之前就占位的，不主动释放就是"一次失败换十秒禁言"）
             if (!orderCreated) {
                 releaseSubmitLock(submitLockKey);
             }
@@ -229,7 +210,6 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         return orderItem;
     }
 
-    // 幂等：尝试获取"提交锁"，返回本次使用的 Redis key（供失败时释放）
     private String tryAcquireSubmitLock(Long userId, List<CreateOrderDto.OrderItemDto> items) {
         try {
             String key = generateOrderSubmitKey(userId, items);
@@ -240,7 +220,6 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             }
             return key;
         } catch (BusinessException e) {
-            // "重复提交"是业务判定，要原样抛出去，不能被下面的兜底 catch 吞掉
             throw e;
         } catch (Exception e) {
             log.warn("{}防重提交Redis检查失败，降级放行", LOG_PREFIX, e);
@@ -248,7 +227,6 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         }
     }
 
-    /** 释放提交锁；下单失败时调用，让用户可以立刻重试而不是干等 10 秒 */
     private void releaseSubmitLock(String submitLockKey) {
         if (submitLockKey == null) {
             return;
@@ -256,21 +234,16 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         try {
             stringRedisTemplate.delete(submitLockKey);
         } catch (Exception e) {
-            // 释放失败也无所谓：key 会在 10 秒后自然过期，只是用户要多等一会儿
             log.warn("{}释放防重提交key失败（将等待自然过期），key={}", LOG_PREFIX, submitLockKey, e);
         }
     }
 
-    // 风控配额：限制单用户"同时持有的待付款订单数"
     private void checkUserUnpaidQuota(Long userId) {
-        // 1.  惯犯识别：近 N 天内"下单后从未支付、被超时关单"的次数（实时推导，不落库计数）
         int windowDays = orderRiskProperties.resolveAbandonWindowDays();
         int abandonCount = orderMapper.countRecentTimeoutClosedByUserId(userId, windowDays);
 
-        // 2.  有效配额 = 基础配额 - 惯犯惩罚（触底后不再降）
         int effectiveQuota = orderRiskProperties.resolveEffectiveQuota(abandonCount);
 
-        // 3.  当前实际持有的待付款订单数
         int unpaidCount = orderMapper.countUnpaidByUserId(userId);
 
         if (unpaidCount >= effectiveQuota) {
@@ -283,10 +256,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         }
     }
 
-    /** 生成"提交锁"的 Redis key（对外保留 public，便于测试与排查） */
     public String generateOrderSubmitKey(Long userId, List<CreateOrderDto.OrderItemDto> items) {
-        // key 的内容必须覆盖"用户提交了什么"：商品 + 数量。
-        // 只放商品 ID 不放数量的话，用户先提交 [A×2] 失败、改成 [A×3] 重试会被误判成重复提交。
         String content = items.stream()
                 .map(item -> item.getProductId() + "x" + item.getQuantity())
                 .sorted()
@@ -349,11 +319,6 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
                 LOG_PREFIX, orderId, OrderConstants.ORDER_TIMEOUT_DELAY_LEVEL);
     }
 
-    // ---- 超时取消 ----
-
-    /**
-     * 超时关闭订单。
-     */
     @Override
     @Transactional(rollbackFor = Exception.class)
     public boolean timeoutCancelOrder(Long orderId) {
@@ -370,8 +335,6 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             return true;
         }
 
-        // 支付单仍在有效期内 → 用户可能正在收银台付款，本次放弃关单，交给兜底扫描稍后再关
-        //   "最多宽限一个支付单有效期"，用尽后无条件关单。
         PayRecord waitPay = payRecordMapper.selectWaitPayByOrderIdForUpdate(orderId);
         if (waitPay != null && !isPayRecordExpired(waitPay) && !isGraceDeadlineReached(order)) {
             log.warn("{}存在未过期的支付单，本次不关单，orderId={}, outTradeNo={}, 支付单创建时间={}",
@@ -379,7 +342,6 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             return false;
         }
 
-        // 改成 CLOSED，不是 CANCELLED
         int rows = orderMapper.updateOrderStatus(
                 orderId,
                 OrderStatus.WAIT_PAY.getCode(),
@@ -393,14 +355,11 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         log.info("{}超时关闭订单成功，orderId={}", LOG_PREFIX, orderId);
 
         rollbackStock(order);
-        // 订单已关闭，必须同步关掉它上面"待支付"的支付单，否则旧收银台链接还能继续付款
+
         closePayRecord(orderId);
         return true;
     }
 
-    /**
-     * 支付单是否已过有效期。
-     */
     private boolean isPayRecordExpired(PayRecord pay) {
         LocalDateTime createTime = pay.getCreateTime();
         if (createTime == null) {
@@ -412,9 +371,6 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
                 .isBefore(LocalDateTime.now());
     }
 
-    /**
-     * 关单宽限期是否已经用尽（硬上限）。
-     */
     private boolean isGraceDeadlineReached(Order order) {
         LocalDateTime createTime = order.getCreateTime();
         if (createTime == null) {
@@ -427,44 +383,28 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
                 .isBefore(LocalDateTime.now());
     }
 
-    // ---- 兜底扫描（定时任务调用） ----
-
-    /**
-     * 兜底关闭已到关单时刻的待付款订单。
-     */
     @Override
-    public int sweepTimeoutPendingOrders(int limit) {
+    public void sweepTimeoutPendingOrders(int limit) {
         LocalDateTime deadline = LocalDateTime.now()
                 .minusMinutes(OrderConstants.ORDER_TIMEOUT_MINUTES);
         List<Long> orderIds = orderMapper.selectTimeoutPendingOrderIds(deadline, limit);
         if (CollectionUtils.isEmpty(orderIds)) {
-            return 0;
         }
 
-        int done = 0;
-        int deferred = 0;
         for (Long orderId : orderIds) {
             try {
                 if (timeoutCancelOrder(orderId)) {
-                    done++;
                 } else {
-                    // 支付单还在有效期内，下一轮扫描再关
-                    deferred++;
                 }
             } catch (Exception e) {
-                // 单笔失败不影响其余订单，下一轮扫描会再试
                 log.error("{}兜底关单失败，orderId={}", LOG_PREFIX, orderId, e);
             }
         }
 
-        log.info("{}兜底关单扫描完成，候选={}，已终结={}，因支付单有效期推迟={}",
-                LOG_PREFIX, orderIds.size(), done, deferred);
-        return done;
+        log.info("{}兜底关单扫描完成，候选={}",
+                LOG_PREFIX, orderIds.size());
     }
 
-    /**
-     * 兜底把已发货且超过 {@code AUTO_CONFIRM_RECEIPT_DAYS} 天未确认收货的订单自动置为已完成。
-     */
     @Override
     public int sweepAutoConfirmReceipt(int limit) {
         LocalDateTime deadline = LocalDateTime.now()
@@ -489,11 +429,6 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         return success;
     }
 
-    /**
-     * 自动确认收货（系统发起，与用户手动确认的区别只在于"谁触发"）。
-     *
-     * @return 是否真的完成了确认收货
-     */
     private boolean autoConfirmReceipt(Long orderId) {
         Order order = this.getById(orderId);
         if (order == null) {
@@ -508,7 +443,6 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
 
         int rows = orderMapper.completeReceiptIfNoRefund(orderId, order.getVersion());
         if (rows == 0) {
-            // 存在进行中的退款单，或状态/版本已被并发修改 → 本轮不处理，下一次扫描再试
             log.warn("{}自动确认收货未生效（存在进行中退款或状态已变更），orderId={}",
                     LOG_PREFIX, orderId);
             return false;
@@ -519,7 +453,6 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         return true;
     }
 
-    // 把订单标记为「已付款」
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void markOrderPaid(Long orderId) {
@@ -530,20 +463,17 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             throw new BusinessException(ResultCode.ORDER_NOT_FOUND);
         }
 
-        // 幂等：已经是已付款，说明这笔回调已经处理过，直接返回
         if (OrderStatus.PAID.getCode().equals(order.getStatus())) {
             log.info("{}【支付入账】订单已是已付款状态，幂等跳过，orderId={}", LOG_PREFIX, orderId);
             return;
         }
 
-        // 状态守卫：只有"待付款"的订单能入账。已取消/已关闭的订单不能因为一笔迟到的回调就变成已付款。
         if (!OrderStatus.canPay(order.getStatus())) {
             OrderStatus current = OrderStatus.fromCode(order.getStatus());
             throw new BusinessException("订单状态不允许支付入账，当前状态："
                     + (current == null ? "未知" : current.getDesc()));
         }
 
-        // 乐观锁更新：WHERE status=0 AND version=?
         int rows = orderMapper.paySuccess(orderId, order.getVersion());
         if (rows == 0) {
             log.warn("{}【支付入账】乐观锁冲突，订单状态已被并发修改，orderId={}", LOG_PREFIX, orderId);
@@ -552,8 +482,6 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
 
         log.info("{}【支付入账】订单支付入账成功，orderId={}", LOG_PREFIX, orderId);
     }
-
-    // ---- 取消订单 ----
 
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -581,15 +509,12 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         }
 
         rollbackStock(order);
-        // 订单已取消，同步关闭待支付单（防止"订单已取消却还能付款"造成资损）
+
         closePayRecord(orderId);
 
         log.info("{}取消订单成功，orderId={}", LOG_PREFIX, orderId);
     }
 
-    // ---- 退款入账（由退款回调驱动） ----
-
-    // 把订单置为「已退款」，并按货物去向决定是否回补库存
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void markOrderRefunded(Long orderId, BigDecimal refundAmount, Integer refundType) {
@@ -601,49 +526,38 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             throw new BusinessException(ResultCode.ORDER_NOT_FOUND);
         }
 
-        // 幂等：已经是已退款，说明这笔回调已经处理过，直接返回
         if (OrderStatus.REFUNDED.getCode().equals(order.getStatus())) {
             log.info("{}【退款入账】订单已是已退款状态，幂等跳过，orderId={}", LOG_PREFIX, orderId);
             return;
         }
 
-        // 状态守卫：只有"已付款 / 已发货 / 已完成"的订单能退款入账
         if (!OrderStatus.canRefund(order.getStatus())) {
             OrderStatus current = OrderStatus.fromCode(order.getStatus());
             throw new BusinessException("订单状态不允许退款入账，当前状态："
                     + (current == null ? "未知" : current.getDesc()));
         }
 
-        // 退款金额以退款单为准（服务端算出），此处仅做兜底，绝不相信客户端传参
         BigDecimal finalAmount = refundAmount != null
                 ? refundAmount
                 : (order.getPayAmount() != null ? order.getPayAmount() : order.getTotalAmount());
 
-        // 乐观锁更新：WHERE status IN (1,2,3) AND version = ?
         int updateResult = orderMapper.refundOrder(orderId, order.getVersion(), finalAmount);
         if (updateResult == 0) {
             log.warn("{}【退款入账】乐观锁冲突，订单状态已被并发修改，orderId={}", LOG_PREFIX, orderId);
             throw new BusinessException("退款入账失败，订单状态已变更，请稍后重试");
         }
 
-        // 库存回补策略：库存属于"实物资产"，它的增减应该由"货在哪"决定，
         if (RefundType.isReturnAndRefund(refundType)) {
             log.info("{}【退款入账】退货退款的库存在确认收到退货时已回补，此处跳过，orderId={}",
                     LOG_PREFIX, orderId);
         } else if (OrderStatus.PAID.getCode().equals(order.getStatus())) {
             rollbackStock(order);
-        } else {
-            // 兜底分支：只会命中"本次改造之前落库的历史退款单"
-            log.warn("{}【库存待人工核实】该退款单为「仅退款」但订单已出库，货物去向不明，"
-                            + "未自动回补库存，请运营核实实物后手工调整，orderId={}, status={}",
-                    LOG_PREFIX, orderId, order.getStatus());
         }
 
         log.info("{}【退款入账】订单已置为已退款，orderId={}, refundAmount={}",
                 LOG_PREFIX, orderId, finalAmount);
     }
 
-    // 退货入库：商家确认收到退货后回补库存
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void restoreStockForReturn(Long orderId) {
@@ -654,8 +568,6 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         rollbackStock(order);
         log.info("{}退货入库完成，库存已回补，orderId={}", LOG_PREFIX, orderId);
     }
-
-    // ---- 确认收货 ----
 
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -671,11 +583,8 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             throw new BusinessException("只有已发货的订单才能确认收货");
         }
 
-        // 条件更新：状态 + 版本 + 无进行中退款，三合一原子
         int updateResult = orderMapper.completeReceiptIfNoRefund(orderId, order.getVersion());
         if (updateResult == 0) {
-            // rows == 0 有两种可能：存在进行中的退款单，或状态 / version 被并发改过。
-            // 回查一次退款单，才能给出「先处理完退款」还是「刷新后重试」这类准确提示
             RefundRecord processing = refundRecordMapper.selectOpenByOrderId(orderId);
             if (processing != null) {
                 throw new BusinessException("该订单存在进行中的退款单，请先处理完退款");
@@ -684,9 +593,6 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         }
     }
 
-    // ---- 关闭关联支付单 ----
-
-    // 关闭该订单下「待支付」的支付单
     private void closePayRecord(Long orderId) {
         try {
             int rows = payRecordMapper.closeByOrderId(orderId);
@@ -694,11 +600,9 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
                 log.info("{}已同步关闭关联支付单，orderId={}", LOG_PREFIX, orderId);
             }
         } catch (Exception e) {
-            log.error("{}关闭关联支付单失败，需人工核对，orderId={}", LOG_PREFIX, orderId, e);
+            log.error("{}关闭关联支付单失败，orderId={}", LOG_PREFIX, orderId, e);
         }
     }
-
-    // ---- 回滚库存 ----
 
     private void rollbackStock(Order order) {
         List<OrderItem> items = orderItemMapper.selectByOrderId(order.getId());
@@ -714,10 +618,9 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
                     log.error("{}回滚秒杀库存失败，orderId={}, productId={}, quantity={}",
                             LOG_PREFIX, order.getId(), item.getProductId(), item.getQuantity());
                 }
-                // Redis 预扣库存同步回补（仅当 Key 存在），否则 Redis 与 DB 库存漂移、可抢名额越用越少
+
                 seckillOrderService.rollbackRedisStock(item.getProductId(), item.getQuantity());
-                // 购买权门闩同步释放：DB 限购位在取消后已允许该用户重新参与，
-                // Redis 门闩若还留着，用户会被「您已参与过该秒杀活动」拦满 24 小时
+
                 seckillOrderService.releasePurchaseGate(order.getUserId(), item.getProductId());
             }
         } else {
@@ -731,8 +634,6 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         }
         log.info("{}回滚库存成功，orderId={}", LOG_PREFIX, order.getId());
     }
-
-    // ---- 订单详情（纯查库） ----
 
     @Override
     public OrderVo getOrderDetail(Long userId, Long orderId) {
@@ -752,8 +653,6 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         }
         return orderVo;
     }
-
-    // ---- 用户订单列表 ----
 
     @Override
     public PageVo<OrderVo> getUserOrders(Long userId, OrderQueryDto queryDto) {
@@ -784,7 +683,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         List<OrderItem> allItems = orderItemMapper.selectByOrderIds(orderIds);
         Map<Long, List<OrderItem>> itemsMap = allItems.stream()
                 .collect(Collectors.groupingBy(OrderItem::getOrderId));
-        // 一次 IN 查询把整页订单「进行中的退款单」捞回来，避免逐单查询造成 N+1
+
         Map<Long, RefundRecord> refundMap = loadLatestRefunds(orderIds);
 
         List<OrderVo> orderVos = orders.stream()
@@ -802,8 +701,6 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
                 queryDto.getPageNum(), queryDto.getPageSize());
     }
 
-    // ---- 管理员功能 ----
-
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void adminUpdateOrder(UpdateOrderDto updateOrderDto,
@@ -811,13 +708,11 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         log.info("{}管理员更新订单，orderId={}, operatorId={}, operatorName={}",
                 LOG_PREFIX, updateOrderDto.getId(), operatorId, operatorName);
 
-        // 1. 查订单（同时记录旧物流信息）
         Order order = this.getById(updateOrderDto.getId());
         if (order == null) {
             throw new BusinessException(ResultCode.ORDER_NOT_FOUND);
         }
 
-        // 记录旧物流信息（用于物流更新的旧值条件）
         String oldTrackingNo = order.getTrackingNo();
         String oldLogisticsCompany = order.getLogisticsCompany();
         String oldRemark = order.getRemark();
@@ -825,26 +720,22 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         Integer oldStatus = order.getStatus();
         Integer newStatus = updateOrderDto.getStatus();
 
-        // 2. 状态流转（状态机 + 乐观锁 + 退款单校验，条件更新一条搞定）
         if (newStatus != null && !newStatus.equals(oldStatus)) {
             OrderStatus targetStatus = OrderStatus.fromCode(newStatus);
             if (targetStatus == null) {
                 throw new BusinessException("订单状态不合法");
             }
 
-            // 管理员只能 PAID -> SHIPPED
             if (!(oldStatus == OrderStatus.PAID.getCode()
                     && newStatus == OrderStatus.SHIPPED.getCode())) {
                 throw new BusinessException("管理员只能将已付款订单发货，当前状态："
                         + OrderStatus.fromCode(oldStatus).getDesc());
             }
 
-            // 条件更新：状态 + version + 无进行中退款，三合一原子
             int rows = orderMapper.shipOrderIfNoRefund(
                     order.getId(), oldStatus, newStatus, order.getVersion());
 
             if (rows == 0) {
-                // 更新失败，查原因给出准确提示
                 RefundRecord processing = refundRecordMapper.selectOpenByOrderId(order.getId());
                 if (processing != null) {
                     RefundStatus status = RefundStatus.fromCode(processing.getStatus());
@@ -867,12 +758,10 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             log.info("{}管理员发货成功，orderId={}，操作人={}，{} -> {}",
                     LOG_PREFIX, order.getId(), operatorName, oldStatus, newStatus);
 
-            // 写操作日志
             saveOrderOperationLog(order, operatorId, operatorName,
                     "发货", oldStatus, newStatus, updateOrderDto.getTrackingNo());
         }
 
-        // 3. 更新物流信息（带旧值条件，防并发覆盖）
         boolean hasTrackingNo = StringUtils.hasText(updateOrderDto.getTrackingNo());
         boolean hasLogisticsCompany = StringUtils.hasText(updateOrderDto.getLogisticsCompany());
         boolean hasRemark = StringUtils.hasText(updateOrderDto.getRemark());
@@ -904,7 +793,6 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
     public PageVo<OrderVo> adminListOrders(OrderQueryDto queryDto) {
         log.info("{}管理员查询订单列表，query={}", LOG_PREFIX, queryDto);
 
-        // 1. 参数校验与默认值
         if (queryDto.getPageNum() == null || queryDto.getPageNum() < 1) {
             queryDto.setPageNum(1);
         }
@@ -918,28 +806,22 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         Page<Order> page = new Page<>(queryDto.getPageNum(), queryDto.getPageSize());
         LambdaQueryWrapper<Order> wrapper = new LambdaQueryWrapper<>();
 
-        // 2. 动态拼接查询条件
-        // 订单号（精确）
         if (StringUtils.hasText(queryDto.getOrderNo())) {
             wrapper.eq(Order::getOrderNo, queryDto.getOrderNo());
         }
 
-        // 用户ID（精确）
         if (queryDto.getUserId() != null) {
             wrapper.eq(Order::getUserId, queryDto.getUserId());
         }
 
-        // 订单状态
         if (queryDto.getStatus() != null) {
             wrapper.eq(Order::getStatus, queryDto.getStatus());
         }
 
-        // 订单类型
         if (queryDto.getOrderType() != null) {
             wrapper.eq(Order::getOrderType, queryDto.getOrderType());
         }
 
-        // 是否秒杀
         if (queryDto.getIsSeckill() != null) {
             wrapper.eq(Order::getIsSeckill, queryDto.getIsSeckill());
         }
@@ -951,7 +833,6 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             wrapper.le(Order::getCreateTime, queryDto.getCreateTimeEnd());
         }
 
-        // 金额范围
         if (queryDto.getAmountStart() != null) {
             wrapper.ge(Order::getPayAmount, queryDto.getAmountStart());
         }
@@ -959,10 +840,8 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             wrapper.le(Order::getPayAmount, queryDto.getAmountEnd());
         }
 
-        // 3. 默认按创建时间倒序
         wrapper.orderByDesc(Order::getCreateTime);
 
-        // 4. 分页查询
         Page<Order> orderPage = this.page(page, wrapper);
         List<Order> orders = orderPage.getRecords();
 
@@ -971,17 +850,15 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
                     queryDto.getPageNum(), queryDto.getPageSize());
         }
 
-        // 5. 批量查订单项
         List<Long> orderIds = orders.stream()
                 .map(Order::getId)
                 .collect(Collectors.toList());
         List<OrderItem> allItems = orderItemMapper.selectByOrderIds(orderIds);
         Map<Long, List<OrderItem>> itemsMap = allItems.stream()
                 .collect(Collectors.groupingBy(OrderItem::getOrderId));
-        // 管理端列表同样要看到退款进度（审核工作台一眼就能认出哪些单在退款）
+
         Map<Long, RefundRecord> refundMap = loadLatestRefunds(orderIds);
 
-        // 6. 组装 VO
         List<OrderVo> orderVos = orders.stream()
                 .map(order -> convertToOrderVo(order, itemsMap.get(order.getId()),
                         refundMap.get(order.getId())))
@@ -991,9 +868,6 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
                 queryDto.getPageNum(), queryDto.getPageSize());
     }
 
-    // ---- 私有辅助方法 ----
-
-    // 写订单操作日志
     private void saveOrderOperationLog(Order order, Long operatorId, String operatorName,
                                        String operation, Integer oldStatus,
                                        Integer newStatus, String remark) {
@@ -1014,21 +888,18 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
             log.info("{}订单操作日志已记录，orderId={}, operation={}, operator={}",
                     LOG_PREFIX, order.getId(), operation, operatorName);
         } catch (Exception e) {
-            // 日志写入失败不影响主流程
             log.error("{}订单操作日志写入失败，orderId={}, operation={}",
                     LOG_PREFIX, order.getId(), operation, e);
         }
     }
 
-
     public OrderVo buildOrderVo(Order order) {
         List<OrderItem> items = orderItemMapper.selectByOrderId(order.getId());
-        // 详情是单条场景，直接查一次即可（取最近一条退款单，含终态）
+
         RefundRecord refund = refundRecordMapper.selectLatestByOrderId(order.getId());
         return convertToOrderVo(order, items, refund);
     }
 
-    // 批量装载订单「最近一条」退款单，返回 {@code orderId → 退款单} 的映射（无则不在 Map 中）
     private Map<Long, RefundRecord> loadLatestRefunds(List<Long> orderIds) {
         if (CollectionUtils.isEmpty(orderIds)) {
             return Collections.emptyMap();
@@ -1037,12 +908,11 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         if (CollectionUtils.isEmpty(refunds)) {
             return Collections.emptyMap();
         }
-        // 已按 id DESC 排序，merge 保留先遇到的那条 = 每个订单的最新一条
+
         return refunds.stream().collect(Collectors.toMap(
                 RefundRecord::getOrderId, r -> r, (a, b) -> a));
     }
 
-    // 转换为订单VO
     private OrderVo convertToOrderVo(Order order, List<OrderItem> items, RefundRecord refund) {
         OrderVo.OrderVoBuilder builder = OrderVo.builder()
                 .id(order.getId())
@@ -1071,15 +941,13 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
                                 + order.getReceiverDetailAddress())
                         .build());
 
-        // 带上退款信息：让用户在订单列表/详情就能看到退款进展，
-        // 不必等订单状态变成"已退款"才知道后台发生了什么
         if (refund != null) {
             RefundStatus refundStatus = RefundStatus.fromCode(refund.getStatus());
             builder.refundId(refund.getId())
                     .refundNo(refund.getRefundNo())
                     .refundStatus(refund.getStatus())
                     .refundStatusDesc(refundStatus == null ? "未知" : refundStatus.getDesc())
-                    // 未完结 = 还占着这张订单（不能发货、不能再申请退款）
+
                     .refundProcessing(RefundStatus.isOpen(refund.getStatus()));
         }
 

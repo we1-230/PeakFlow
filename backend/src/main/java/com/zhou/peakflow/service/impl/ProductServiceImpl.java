@@ -36,32 +36,25 @@ import java.util.concurrent.TimeUnit;
 import static com.zhou.peakflow.constant.CacheExpireConstants.*;
 import static com.zhou.peakflow.constant.RedisKeyConstant.*;
 
-/**
- * 商品 Service 实现
- */
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class ProductServiceImpl extends ServiceImpl<ProductMapper, Product> implements ProductService {
-
     private final StringRedisTemplate stringRedisTemplate;
 
     private final RedissonClient redissonClient;
 
     private final RedisTemplate<String, Object> redisTemplate;
 
-    /** 商品删除 / 下架前的占用校验（在途订单 + 未完结退款单），与秒杀模块共用同一份规则 */
     private final ProductOperateGuard productOperateGuard;
 
     private final ProductMapper productMapper;
 
-    // 分页查询普通商品（首页展示）
     @Override
     public PageVo<Product> pageQuery(Integer pageNum, Integer pageSize, Long categoryId, String keyword) {
         log.info("【商品分页】开始查询，pageNum={}, pageSize={}, categoryId={}, keyword=[{}]",
                 pageNum, pageSize, categoryId, keyword);
 
-        // ---- 1. 参数校验与默认值 ----
         if (pageNum == null || pageNum < 1) {
             pageNum = BusinessConstants.DEFAULT_PAGE_NUM;
         }
@@ -75,24 +68,20 @@ public class ProductServiceImpl extends ServiceImpl<ProductMapper, Product> impl
             throw new BusinessException("页码过大，请使用筛选条件减少页码");
         }
 
-        // ---- 2. 构建缓存 key ----
-        // 缓存 key 里的 keyword 用 MD5 前 8 位，避免 key 超长、特殊字符污染
         String cacheKey = buildPageCacheKey(pageNum, pageSize, categoryId, keyword);
         String lockKey = "lock:" + cacheKey;
 
-        // ---- 3. 先查缓存 ----
         String cachedJson = stringRedisTemplate.opsForValue().get(cacheKey);
         if (cachedJson != null) {
             log.info("【商品分页】缓存命中，cacheKey={}", cacheKey);
-            // 用 TypeReference 保留泛型
+
             return JSON.parseObject(cachedJson, new TypeReference<PageVo<Product>>() {});
         }
 
         log.info("【商品分页】缓存未命中，准备获取分布式锁，cacheKey={}", cacheKey);
 
-        // ---- 4. 加分布式锁 ----
         RLock lock = redissonClient.getLock(lockKey);
-        // 提前声明 isLocked，finally 里才能判断
+
         boolean isLocked = false;
 
         try {
@@ -106,14 +95,12 @@ public class ProductServiceImpl extends ServiceImpl<ProductMapper, Product> impl
                 throw new BusinessException("查询商品失败，请重试");
             }
 
-            // ---- 5. 双重检查缓存 ----
             cachedJson = stringRedisTemplate.opsForValue().get(cacheKey);
             if (cachedJson != null) {
                 log.info("【商品分页】双重检查缓存命中，cacheKey={}", cacheKey);
                 return JSON.parseObject(cachedJson, new TypeReference<PageVo<Product>>() {});
             }
 
-            // ---- 6. 构建分页与查询条件 ----
             Page<Product> page = new Page<>(pageNum, pageSize);
             LambdaQueryWrapper<Product> wrapper = new LambdaQueryWrapper<>();
 
@@ -121,7 +108,6 @@ public class ProductServiceImpl extends ServiceImpl<ProductMapper, Product> impl
                 wrapper.eq(Product::getCategoryId, categoryId);
             }
 
-            // keyword 转义 % 和 _，避免用户输入通配符导致全表扫描
             if (StringUtils.hasText(keyword)) {
                 String searchKeyword = escapeLike(keyword.replace(" ", "%"));
                 wrapper.and(w -> w.like(Product::getName, searchKeyword)
@@ -135,7 +121,6 @@ public class ProductServiceImpl extends ServiceImpl<ProductMapper, Product> impl
             wrapper.eq(Product::getIsSeckill, SeckillFlag.NO.getCode());
             wrapper.orderByAsc(Product::getCreateTime);
 
-            // ---- 7. 查数据库 ----
             log.info("【商品分页】开始查询数据库");
             Page<Product> productPage = this.page(page, wrapper);
 
@@ -143,7 +128,6 @@ public class ProductServiceImpl extends ServiceImpl<ProductMapper, Product> impl
                     productPage.getTotal(), productPage.getPages(),
                     productPage.getCurrent(), productPage.getSize());
 
-            // ---- 8. 封装 PageVo ----
             PageVo<Product> pageVo = new PageVo<>(
                     productPage.getRecords(),
                     productPage.getTotal(),
@@ -152,18 +136,14 @@ public class ProductServiceImpl extends ServiceImpl<ProductMapper, Product> impl
                     productPage.getSize()
             );
 
-            // ---- 9. 写缓存 ----
             String json = JSON.toJSONString(pageVo);
 
-            // 空值和正常值分开设置，单位明确
             if (productPage.getRecords().isEmpty()) {
                 stringRedisTemplate.opsForValue().set(
                         cacheKey, json, NULL_CACHE_SECONDS, TimeUnit.SECONDS);
                 log.info("【商品分页】结果为空，写入空值缓存，cacheKey={}, 过期={}秒",
                         cacheKey, NULL_CACHE_SECONDS);
             } else {
-                // 用 ThreadLocalRandom 替代 new Random()
-                // 避免每次创建对象，且多线程下无竞争
                 long finalExpire = PRODUCT_DETAIL_MINUTES
                         + ThreadLocalRandom.current().nextInt(3);
                 stringRedisTemplate.opsForValue().set(
@@ -173,20 +153,17 @@ public class ProductServiceImpl extends ServiceImpl<ProductMapper, Product> impl
             }
 
             return pageVo;
-
         } catch (InterruptedException e) {
             log.error("【商品分页】获取锁被中断，cacheKey={}", cacheKey, e);
             Thread.currentThread().interrupt();
             throw new BusinessException("系统繁忙，请稍后再试");
         } finally {
-            // isLocked 和 isHeldByCurrentThread 都要判断
             if (isLocked && lock.isHeldByCurrentThread()) {
                 lock.unlock();
             }
         }
     }
 
-    // 转义 LIKE 的通配符
     private String escapeLike(String keyword) {
         return keyword.replace("\\", "\\\\")
                 .replace("%", "\\%")
@@ -197,7 +174,6 @@ public class ProductServiceImpl extends ServiceImpl<ProductMapper, Product> impl
     public Product getProductDetail(Long id) {
         log.info("【商品详情】开始查询，商品ID：{}", id);
 
-        // ---- 1. 参数校验 ----
         if (id == null || id <= 0) {
             log.warn("【商品详情】参数非法，商品ID：{}", id);
             throw new BusinessException("商品不存在");
@@ -206,34 +182,25 @@ public class ProductServiceImpl extends ServiceImpl<ProductMapper, Product> impl
         String cacheKey = PRODUCT_DETAIL + id;
         String lockKey = "lock:product:detail:" + id;
 
-        // ---- 2. 先查缓存 ----
         String json = stringRedisTemplate.opsForValue().get(cacheKey);
         if (json != null) {
             log.info("【商品详情】缓存命中，商品ID：{}", id);
 
-            // 缓存解析加异常处理
-            if (json.isEmpty()) {
-                log.info("【商品详情】缓存为空值，商品ID：{}", id);
-                return null;
-            }
             try {
                 return JSON.parseObject(json, Product.class);
             } catch (Exception e) {
                 log.warn("【商品详情】缓存解析失败，删除脏数据，商品ID：{}", id, e);
                 stringRedisTemplate.delete(cacheKey);
-                // 不 return，继续走查库流程
             }
         }
 
         log.info("【商品详情】缓存未命中，准备获取分布式锁，商品ID：{}", id);
 
-        // ---- 3. 加分布式锁防击穿 ----
         RLock lock = redissonClient.getLock(lockKey);
 
         boolean isLocked = false;
 
         try {
-            // 不传持有时间，看门狗生效，业务没结束不会过期
             isLocked = lock.tryLock(OrderConstants.LOCK_WAIT_SECONDS, TimeUnit.SECONDS);
 
             if (!isLocked) {
@@ -243,7 +210,6 @@ public class ProductServiceImpl extends ServiceImpl<ProductMapper, Product> impl
 
             log.info("【商品详情】成功获取锁，重试缓存，商品ID：{}", id);
 
-            // ---- 4. 双重检查缓存 ----
             String retryJson = stringRedisTemplate.opsForValue().get(cacheKey);
             if (retryJson != null) {
                 log.info("【商品详情】重试缓存命中，商品ID：{}", id);
@@ -255,39 +221,30 @@ public class ProductServiceImpl extends ServiceImpl<ProductMapper, Product> impl
                 } catch (Exception e) {
                     log.warn("【商品详情】重试缓存解析失败，删除脏数据，商品ID：{}", id, e);
                     stringRedisTemplate.delete(cacheKey);
-                    // 继续走查库
                 }
             }
 
             log.info("【商品详情】开始查询数据库，商品ID：{}", id);
 
-            // ---- 5. 查数据库 ----
             Product product = this.getById(id);
 
             if (product == null) {
                 log.warn("【商品详情】数据库未查询到商品，缓存空值，商品ID：{}", id);
 
-                // 空值缓存单位修正
                 stringRedisTemplate.opsForValue().set(
                         cacheKey, "", NULL_CACHE_SECONDS, TimeUnit.SECONDS);
                 return null;
             }
 
-            // ---- 6. 写缓存 ----
             addProductDetailCache(id, product);
             log.info("【商品详情】数据库查询成功，已写入缓存，商品ID：{}", id);
 
             return product;
-
         } catch (InterruptedException e) {
-            // 恢复中断状态
-            // 原来只抛业务异常，没有恢复中断标记，线程池可能无法正确停止
             Thread.currentThread().interrupt();
             log.error("【商品详情】获取锁被中断，商品ID：{}", id, e);
             throw new BusinessException("查询商品详情异常");
-
         } finally {
-            // 双保险：isLocked && isHeldByCurrentThread
             if (isLocked && lock.isHeldByCurrentThread()) {
                 lock.unlock();
                 log.info("【商品详情】释放分布式锁，商品ID：{}", id);
@@ -295,20 +252,16 @@ public class ProductServiceImpl extends ServiceImpl<ProductMapper, Product> impl
         }
     }
 
-
-
     @Override
     public void addProduct(AddProductDto addProductDto) {
         log.info("新增商品，商品名称：{}", addProductDto.getName());
 
-        // 1. 应用层校验名称唯一
         LambdaQueryWrapper<Product> wrapper = new LambdaQueryWrapper<>();
         wrapper.eq(Product::getName, addProductDto.getName());
         if (this.count(wrapper) > 0) {
             throw new BusinessException("商品名称已存在，请勿重复添加");
         }
 
-        // 2. DTO 转实体
         Product product = new Product();
         BeanUtils.copyProperties(addProductDto, product);
         product.setStatus(ProductShelfStatus.ON_SHELF.getCode());
@@ -316,7 +269,6 @@ public class ProductServiceImpl extends ServiceImpl<ProductMapper, Product> impl
         product.setVersion(0);
         product.setIsSeckill(SeckillFlag.NO.getCode());
 
-        // 3. 保存，唯一索引兜底
         try {
             this.save(product);
         } catch (DuplicateKeyException e) {
@@ -324,18 +276,14 @@ public class ProductServiceImpl extends ServiceImpl<ProductMapper, Product> impl
             throw new BusinessException("商品名称已存在，请勿重复添加");
         }
 
-        // 4. 删除所有分页缓存
         try {
             clearPageCache();
         } catch (Exception e) {
             log.error("删除分页缓存失败，name={}", addProductDto.getName(), e);
-            // 不抛异常，靠过期兜底
         }
-
 
         log.info("新增商品成功，商品 ID：{}", product.getId());
     }
-
 
     @Override
     public void updateProduct(UpdateProductDto updateProductDto) {
@@ -349,7 +297,6 @@ public class ProductServiceImpl extends ServiceImpl<ProductMapper, Product> impl
             throw new BusinessException("秒杀商品不允许修改");
         }
 
-        // 保留数据库当前 version
         Integer dbVersion = product.getVersion();
 
         BeanUtils.copyProperties(updateProductDto, product);
@@ -371,9 +318,6 @@ public class ProductServiceImpl extends ServiceImpl<ProductMapper, Product> impl
         log.info("更新商品流程结束，商品ID：{}", product.getId());
     }
 
-
-
-
     @Override
     public void deleteProduct(Long id) {
         log.info("开始执行删除商品操作，商品ID：{}", id);
@@ -393,10 +337,8 @@ public class ProductServiceImpl extends ServiceImpl<ProductMapper, Product> impl
             throw new BusinessException("商品已上架，请先下架再删除");
         }
 
-        // 占用校验：存在在途订单（待付款/已付款/已发货）或进行中的退款/售后单时拒绝删除。
         productOperateGuard.assertReleasable(id, "删除");
 
-        // 原子删除：WHERE 带 version
         int rows = productMapper.deleteProductWithVersion(id, product.getVersion());
         if (rows == 0) {
             log.warn("删除商品失败，商品ID={}，版本已变更", id);
@@ -412,7 +354,6 @@ public class ProductServiceImpl extends ServiceImpl<ProductMapper, Product> impl
             log.error("删除商品缓存失败，id={}", id, e);
         }
     }
-
 
     @Override
     public void updateStatus(Long id, Integer status) {
@@ -440,12 +381,10 @@ public class ProductServiceImpl extends ServiceImpl<ProductMapper, Product> impl
             throw new BusinessException("商品库存不足，无法上架");
         }
 
-        // 下架前占用校验：存在在途订单或进行中的退款/售后单时拒绝下架。
         if (ProductShelfStatus.OFF_SHELF.getCode().equals(status)) {
             productOperateGuard.assertReleasable(id, "下架");
         }
 
-        // 原子更新：WHERE 带旧状态、旧 version
         Integer oldStatus = product.getStatus();
         Integer oldVersion = product.getVersion();
 
@@ -490,7 +429,6 @@ public class ProductServiceImpl extends ServiceImpl<ProductMapper, Product> impl
                 .count(100)
                 .build();
 
-        // 分批删除，每 1000 个一批
         Set<String> batch = new HashSet<>(1000);
         long totalDeleted = 0;
 
@@ -506,7 +444,6 @@ public class ProductServiceImpl extends ServiceImpl<ProductMapper, Product> impl
             }
         }
 
-        // 删最后一批
         if (!batch.isEmpty()) {
             stringRedisTemplate.delete(batch);
             totalDeleted += batch.size();
@@ -515,7 +452,6 @@ public class ProductServiceImpl extends ServiceImpl<ProductMapper, Product> impl
         log.info("删除所有分页缓存，pattern={}, count={}", pattern, totalDeleted);
     }
 
-    // 用 SCAN 替代 KEYS，避免阻塞 Redis
     private Set<String> scanKeys(String pattern) {
         Set<String> keys = new HashSet<>();
         redisTemplate.execute((RedisCallback<Set<String>>) connection -> {
@@ -530,12 +466,9 @@ public class ProductServiceImpl extends ServiceImpl<ProductMapper, Product> impl
         return keys;
     }
 
-
-    // 清除所有商品列表相关缓存
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void clearProductListCache() {
-
         Set<String> keys = scanKeys(PRODUCT_PAGE   + "*");
         if (keys != null && !keys.isEmpty()) {
             stringRedisTemplate.delete(keys);
@@ -543,17 +476,14 @@ public class ProductServiceImpl extends ServiceImpl<ProductMapper, Product> impl
         }
     }
 
-    // 清除指定商品详情缓存
     @Override
     public void clearProductDetailCache(Long id) {
-
         String detailCacheKey = PRODUCT_DETAIL +id;
         stringRedisTemplate.delete(detailCacheKey);
 
         log.info("已清除商品详情缓存，id={}", id);
     }
 
-    // 使用乐观锁扣减库存（返回 boolean）
     @Override
     public boolean deductStockWithOptimisticLock(Long productId, Integer quantity, Integer version) {
         int rows = productMapper.deductStockWithVersion(productId, quantity, version);
@@ -571,7 +501,6 @@ public class ProductServiceImpl extends ServiceImpl<ProductMapper, Product> impl
     public void addProductDetailCache(Long id, Product product) {
         String detailCacheKey = PRODUCT_DETAIL + id;
 
-        // 基础过期时间 + 随机波动（0~10 分钟），防雪崩
         long expireMinutes = PRODUCT_DETAIL_MINUTES
                 + ThreadLocalRandom.current().nextLong(0, 11);
 

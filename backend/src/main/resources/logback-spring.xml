@@ -113,19 +113,19 @@
 
     <!-- 环境区分配置 -->
     <springProfile name="dev">
-        <!-- 业务主包开启DEBUG，框架保持INFO，不会大量刷屏 -->
-        <logger name="com.zhou.peakflow" level="DEBUG" additivity="false">
+        <!-- 业务主包INFO：压测时关掉DEBUG, 避免每条请求打印数行DEBUG日志造成磁盘IO瓶颈 -->
+        <logger name="com.zhou.peakflow" level="INFO" additivity="false">
             <appender-ref ref="CONSOLE"/>
             <appender-ref ref="ASYNC_INFO"/>
             <appender-ref ref="ASYNC_ERROR"/>
-            <appender-ref ref="ASYNC_SKYWALKING"/> <!-- 增加SkyWalking上报 -->
+            <appender-ref ref="ASYNC_SKYWALKING"/>
         </logger>
-        <!-- mapper打印SQL日志 -->
-        <logger name="com.zhou.peakflow.mapper" level="DEBUG" additivity="false">
+        <!-- mapper改为INFO，关闭SQL逐行打印；线上问题排查时临时改成DEBUG即可 -->
+        <logger name="com.zhou.peakflow.mapper" level="INFO" additivity="false">
             <appender-ref ref="CONSOLE"/>
             <appender-ref ref="ASYNC_INFO"/>
             <appender-ref ref="ASYNC_ERROR"/>
-            <appender-ref ref="ASYNC_SKYWALKING"/> <!-- 增加SkyWalking上报 -->
+            <appender-ref ref="ASYNC_SKYWALKING"/>
         </logger>
 
         <!-- root全局级别INFO，第三方框架只输出INFO及以上 -->

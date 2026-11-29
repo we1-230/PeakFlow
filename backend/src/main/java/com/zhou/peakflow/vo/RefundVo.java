@@ -7,14 +7,10 @@ import lombok.Data;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
-/**
- * 退款单展示对象（发给前端）
- */
 @Data
 @Builder
 @Schema(description = "退款单信息")
 public class RefundVo {
-
     @Schema(description = "退款单ID")
     private Long id;
 
@@ -69,8 +65,6 @@ public class RefundVo {
     @Schema(description = "退款完成时间")
     private LocalDateTime refundTime;
 
-    // ---- 退货信息（仅 refundType = 2 退货退款时有值） ----
-
     @Schema(description = "退货物流公司")
     private String returnLogisticsCompany;
 
@@ -80,19 +74,15 @@ public class RefundVo {
     @Schema(description = "商家确认收到退货的时间；为空表示货还没回到商家手里")
     private LocalDateTime returnReceivedTime;
 
-    // 前端展示用：当前状态是否允许管理员「确认收到退货」
     @Schema(description = "是否允许确认收到退货")
     private Boolean canConfirmReturn;
 
-    // 前端展示用：当前状态是否允许用户撤销申请
     @Schema(description = "是否允许撤销")
     private Boolean canCancel;
 
-    // 前端展示用：当前状态是否允许管理员重新发起退款
     @Schema(description = "是否允许重试退款")
     private Boolean canRetry;
 
-    // 前端展示用：当前状态是否允许管理员作废（退款失败且渠道确实退不了时的出口）
     @Schema(description = "是否允许作废")
     private Boolean canClose;
 }
