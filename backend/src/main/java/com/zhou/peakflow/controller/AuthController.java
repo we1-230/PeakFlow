@@ -35,27 +35,20 @@ import static com.zhou.peakflow.enums.ResultCode.TOKEN_INVALID;
 import static com.zhou.peakflow.enums.ResultCode.USER_LOGIN_OUT;
 import static java.util.UUID.randomUUID;
 
-/**
- * 认证控制器
- */
 @Slf4j
 @RequestMapping("/auth")
 @RequiredArgsConstructor
 @RestController
 public class AuthController extends BaseController{
-
     private final UserService userService;
 
     @Resource
     private RedisUtils redisUtil;
 
-    // 图片宽高
     private static final int WIDTH = 120;
     private static final int HEIGHT = 40;
-    // 验证码字符集
+
     private static final char[] CHARS = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ".toCharArray();
-
-
 
     @PostMapping("/register")
     public Result<LoginResponseDto> register(@RequestBody @Valid RegisterDto registerDto, HttpServletRequest request) {
@@ -102,8 +95,6 @@ public class AuthController extends BaseController{
 
         Long userId = getUserIdFromToken(token);
 
-       
-
         try {
             LoginResponseDto response = userService.refreshToken(token);
             return Result.success("刷新成功", response);
@@ -117,10 +108,6 @@ public class AuthController extends BaseController{
     public Result<String> changePassword(@RequestBody @Valid UpdateUserPasswordDto updateUserPasswordDto) {
         log.info("收到强制修改密码请求，username={}", updateUserPasswordDto.getUsername());
 
-        // 越权防护：该接口按 username 定位账号，必须限定调用者。
-        //   1) 本人（登录态用户名 == 目标用户名）—— 重置密码后用户自己改密；
-        //   2) 或持有 user:manage 权限的管理员 —— 代用户重置。
-        // 否则任意登录用户都能改别人的密码。
         Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
         String operator = authentication == null ? null : authentication.getName();
         boolean isSelf = operator != null && operator.equals(updateUserPasswordDto.getUsername());
@@ -141,7 +128,6 @@ public class AuthController extends BaseController{
     public Result<CaptchaVO> getCaptcha(HttpServletRequest request) {
         String code = generateCode(4);
 
-        // uuid 拼进 key：同浏览器多次获取互不覆盖，校验时也按 uuid 精确定位
         String captchaUuid = UUID.randomUUID().toString();
         String redisKey = CAPTCHA_REDIS_PREFIX + captchaUuid;
 
@@ -155,15 +141,14 @@ public class AuthController extends BaseController{
 
         return Result.success(vo);
     }
-    
+
     private String generateImageBase64(String code) {
         BufferedImage image = new BufferedImage(WIDTH, HEIGHT, BufferedImage.TYPE_INT_RGB);
         Graphics2D g = image.createGraphics();
-        // 背景
+
         g.setColor(Color.WHITE);
         g.fillRect(0,0,WIDTH,HEIGHT);
 
-        // 画干扰线
         for (int i = 0; i < 8; i++) {
             g.setColor(getRandomColor());
             int x1 = (int)(Math.random()*WIDTH);
@@ -173,7 +158,6 @@ public class AuthController extends BaseController{
             g.drawLine(x1,y1,x2,y2);
         }
 
-        // 绘制验证码文字
         g.setFont(new Font("Arial", Font.BOLD,28));
         for(int i=0;i<code.length();i++){
             g.setColor(getRandomColor());
@@ -205,6 +189,3 @@ public class AuthController extends BaseController{
         return sb.toString();
     }
 }
-
-
-

@@ -3,12 +3,8 @@ package com.zhou.peakflow.exception;
 import com.zhou.peakflow.enums.ResultCode;
 import lombok.Getter;
 
-/**
- * 可预期的业务异常：携带业务错误码，由全局异常处理器统一转为 Result
- */
 @Getter
 public class BusinessException extends RuntimeException {
-
     private final Integer code;
 
     private final String message;

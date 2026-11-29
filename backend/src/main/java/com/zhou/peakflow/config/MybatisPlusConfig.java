@@ -9,9 +9,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
-/**
- * Mybatis-Plus 插件装配：注册顺序即执行链，分页 → 乐观锁 → 防全表更新
- */
 @Slf4j
 @Configuration
 public class MybatisPlusConfig {
@@ -21,7 +18,6 @@ public class MybatisPlusConfig {
         interceptor.addInnerInterceptor(new PaginationInnerInterceptor(DbType.MYSQL));
         interceptor.addInnerInterceptor(new OptimisticLockerInnerInterceptor());
 
-        // 防止全表更新插件
         BlockAttackInnerInterceptor blockAttackInterceptor = new BlockAttackInnerInterceptor();
         interceptor.addInnerInterceptor(blockAttackInterceptor);
 

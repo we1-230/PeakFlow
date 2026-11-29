@@ -2,6 +2,12 @@
 spring:
   main:
     allow-circular-references: true
+  # Redisson 默认在启动时强连 Redis，Redis 没起来整个应用就起不来。
+  # 这里排除其自动配置，改用 LazyRedissonConfig 的懒加载代理：
+  #   启动阶段不连接，第一次真正用到分布式锁/Redisson API 时才初始化。
+  autoconfigure:
+    exclude:
+      - org.redisson.spring.starter.RedissonAutoConfiguration
   # 文件上传大小限制
   servlet:
     multipart:
@@ -113,10 +119,8 @@ refund:
   max-remark-length: 200
 
   # ===== 中间态超时收敛（防止退款单永久卡死）=====
-  # 进入「退款中」后至少等多久才允许重试（分钟）：既防手抖重复发，也给自动重试限频
+  # 「退款中」停留多少分钟算卡住（分钟）：定时任务据此告警，也是管理员手动重试的最小间隔
   retry-delay-minutes: 30
-  # 「退款中」从申请算起超过多少分钟就不再自动重试、只告警（交给人工按重试/作废处理）
-  auto-retry-max-minutes: 360
   # 「待审核」超过多少天自动驳回（否则一直占着"一个订单只能有一条未完结退款单"的名额）
   applying-timeout-days: 7
   # 「待用户退货」超过多少天自动作废（用户不寄回时释放对订单的占用）

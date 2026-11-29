@@ -16,16 +16,12 @@ import org.springframework.web.bind.annotation.*;
 
 import javax.validation.Valid;
 
-/**
- * 支付控制器（商户侧对外接口）
- */
 @Slf4j
 @RestController
 @RequestMapping("/pay")
 @RequiredArgsConstructor
 @Tag(name = "支付管理", description = "支付相关接口")
 public class PayController extends BaseController {
-
     private final PayService payService;
     private final ObjectMapper objectMapper;
 
@@ -40,13 +36,11 @@ public class PayController extends BaseController {
         return Result.success("支付单创建成功", payService.prepay(userId, dto.getOrderId()));
     }
 
-    // 支付结果异步通知（第三方回调）
     @PostMapping(value = "/notify", produces = MediaType.TEXT_PLAIN_VALUE)
     @Operation(summary = "支付结果异步通知（供第三方回调，无需登录）")
     public String notify(@RequestBody PayNotifyDto dto) {
         String rawBody;
         try {
-            // 保留回调报文原文，落库留档，方便日后对账/排查
             rawBody = objectMapper.writeValueAsString(dto);
         } catch (Exception e) {
             rawBody = String.valueOf(dto);
@@ -55,13 +49,11 @@ public class PayController extends BaseController {
         try {
             return payService.handleNotify(dto, rawBody);
         } catch (Exception e) {
-            // 处理异常时也必须给第三方一个"失败"应答，让它稍后重推，避免这笔支付就此丢失
             log.error("{}支付回调处理异常，outTradeNo={}", LOG_PREFIX, dto.getOutTradeNo(), e);
             return "failure";
         }
     }
 
-    // 前端轮询
     @GetMapping("/query/{outTradeNo}")
     @Operation(summary = "查询支付结果")
     public Result<PayRecord> query(@RequestHeader("Authorization") String token,

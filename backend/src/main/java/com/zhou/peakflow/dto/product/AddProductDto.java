@@ -6,10 +6,8 @@ import java.math.BigDecimal;
 import static com.zhou.peakflow.constant.RegularPatterns.PRODUCT_NAME;
 import static com.zhou.peakflow.constant.RegularPatterns.URL;
 
-/** 普通商品新增入参（秒杀商品走 AddSeckillProductDto） */
 @Data
 public class AddProductDto {
-
     @NotBlank(message = "商品名称不能为空")
     @Pattern(regexp = PRODUCT_NAME, message = "商品名称只能包含中文、字母、数字、下划线、短横线，长度2-30位")
     private String name;

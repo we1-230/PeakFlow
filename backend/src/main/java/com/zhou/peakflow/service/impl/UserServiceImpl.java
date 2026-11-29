@@ -52,14 +52,10 @@ import static com.zhou.peakflow.constant.RedisKeyConstant.*;
 import static com.zhou.peakflow.constant.RegularPatterns.NICKNAME;
 import static com.zhou.peakflow.constant.RegularPatterns.USERNAME;
 
-/**
- * 用户服务实现类
- */
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements UserService {
-
     private final ThreadPoolTaskExecutor asyncExecutor;
 
     private final UserMapper userMapper;
@@ -73,33 +69,25 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
     private final AuthenticationManager authenticationManager;
 
     private final RedisTemplate<String, Object> redisTemplate;
-    // 图片最大限制 2MB
-    // 头像原图上限。与 OssUploadServiceImpl（5MB）保持一致 ——
-    // 服务端会把图压到最长边 400px（实测 1.6MB → 43KB），
-    // 输入侧没必要卡在 2MB：手机原图普遍 3~8MB，卡 2MB 会让大量真实用户被直接拒绝。
+
     private static final int MAX_AVATAR_SIZE = 5 * 1024 * 1024;
-    // 连续登录最大次数
+
     private static final int MAX_FAIL_COUNT = 5;
-    // 非临时密码标记（0-非临时，1-管理员重置后的临时密码）
+
     private static final int NOT_TEMP_PASSWORD = 0;
-    // 默认新用户状态为可用
+
     private static final int DEFAULT_USER_STATUS = 1;
-    // 默认重置随机密码池
+
     private static final String CHAR_POOL = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 
     private static final List<String> ALLOWED_IMAGE_TYPES = Arrays.asList("jpg", "jpeg", "png");
-    // 用户权限缓存 Key
+
     public static final String LOGIN_USER_PERMS = "user:perms:";
 
-
-
-    // 本地登录态缓存（用于 Redis 故障时的降级）
     private static final java.util.concurrent.ConcurrentHashMap<String, Map<String, Object>> LOCAL_LOGIN_CACHE =
             new java.util.concurrent.ConcurrentHashMap<>();
     private final RedisUtils redisUtils;
 
-
-    // 校验文件类型是否为图片（安全处理 null 与无扩展名，避免 substring(-1) 崩溃）
     private boolean isValidImageType(String filename) {
         if (filename == null || !filename.contains(".")) {
             return false;
@@ -108,14 +96,12 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         return ALLOWED_IMAGE_TYPES.contains(ext);
     }
 
-    // 用户注册
     @Override
     @Transactional(rollbackFor = Exception.class)
     public LoginResponseDto register(RegisterDto registerDto) {
         log.info("开始注册用户：username={}, email={}", registerDto.getUsername(), registerDto.getEmail());
 
         try {
-            // 1. 前置校验（快速失败，提升体验）
             long usernameCount = userMapper.countByUsername(registerDto.getUsername());
             if (usernameCount > 0) {
                 throw new BusinessException("用户名已存在");
@@ -126,7 +112,6 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
                 throw new BusinessException("邮箱已被注册");
             }
 
-            // 2. 创建并保存用户
             User user = new User();
             BeanUtils.copyProperties(registerDto, user);
 
@@ -140,38 +125,31 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
 
             userMapper.userRole(user.getUsername());
 
-            // 3. 生成 Token
             List<String> permissionsList = userMapper.selectPermissionsByUsername(user.getUsername());
 
             String token = jwtUtil.generateToken(user.getId(), user.getUsername(), permissionsList);
 
             return new LoginResponseDto(token, user);
         } catch (DuplicateKeyException e) {
-            // 捕获并发导致的唯一键冲突
             log.warn("注册并发冲突：username={}", registerDto.getUsername());
             throw new BusinessException("用户名或邮箱已被注册，请刷新后重试");
         }
     }
 
-
-    // 用户登录
     @Override
     public LoginResponseDto login(LoginDto loginDto, String ip) {
         log.info("开始登录：account={}, ip={}", loginDto.getAccount(), ip);
 
-        // 检查有没有被锁
         checkAccountLocked(loginDto.getAccount());
 
         String failKey = LOGIN_FAIL + loginDto.getAccount();
 
-        // 2、读取失败计数
         Object obj = redisTemplate.opsForValue().get(failKey);
         int failCount = 0;
         if(obj != null){
             failCount = Integer.parseInt(obj.toString());
         }
 
-        // 3、失败 >= 2 次强制验证码
         if(failCount >= 2){
             if(loginDto.getCaptchaUuid() == null || loginDto.getCaptchaCode() == null){
                 log.warn("验证码未输入，account={}, ip={}", loginDto.getAccount(), ip);
@@ -188,7 +166,6 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
             }
         }
 
-        // 验证码校验通过，继续走账号密码逻辑
         Authentication authentication;
         try {
             authentication = authenticationManager.authenticate(
@@ -199,8 +176,6 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
             );
             log.debug("认证成功，account={}", loginDto.getAccount());
         }     catch (InternalAuthenticationServiceException e) {
-        // 框架会把 UserDetailsService 里抛的业务异常包一层，必须掏 cause 还原，
-        // 否则"请使用临时密码重置密码后再登录"会变成 500
         Throwable cause = e.getCause();
         if (cause instanceof BusinessException be) {
             throw be;
@@ -209,12 +184,10 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         throw e;
     } catch (BadCredentialsException e) {
             log.warn("登录失败：密码错误，account={}, ip={}", loginDto.getAccount(), ip);
-            // 正常情况下 recordLoginFail 内部会抛出带剩余次数的业务异常；
-            // 它静默返回说明 Redis 已降级（不统计失败次数），此处补一个兜底提示
+
             recordLoginFail(loginDto.getAccount());
             throw new BusinessException(ResultCode.USER_PASSWORD_ERROR);
         }
-
 
     UserDetails userDetails = (UserDetails) authentication.getPrincipal();
 
@@ -227,19 +200,15 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
 
         log.info("认证成功：userId={}, username={}", user.getId(), user.getUsername());
 
-        // 5. 登录成功，清除失败次数
         clearLoginFail(loginDto.getAccount());
 
-        // 6. 更新最后登录信息
         userMapper.updateLastLogin(user.getId(), ip);
 
-        // 7. 查询用户权限
         Collection<? extends GrantedAuthority> authorities = userDetails.getAuthorities();
         List<String> permissionsList = authorities.stream()
                 .map(GrantedAuthority::getAuthority)
                 .toList();
 
-        // 8. 将登录信息存入 Redis（仅用于管理员强制下线，非鉴权核心，可降级）
         Map<String, Object> cacheData = new HashMap<>();
         cacheData.put("status", user.getStatus());
         cacheData.put("permissions", permissionsList);
@@ -251,16 +220,13 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
                     LOGIN_USER_HOURS,
                     TimeUnit.HOURS);
         } catch (RedisConnectionFailureException | RedisCommandTimeoutException e) {
-            // Redis连接失败，降级：放弃写入Redis，管理员暂时无法强制下线该用户
             log.error("Redis写入登录缓存失败，降级：无法支持管理员强制下线", e);
             sendAlertNotification("Redis 写入失败，管理员暂时无法强制下线", user.getUsername());
         }
 
-        // 9. 生成 token
         String token = jwtUtil.generateToken(user.getId(), user.getUsername(), permissionsList);
         LoginResponseDto loginResponseDto = new LoginResponseDto(token, user);
 
-        // 10. 记录登录日志（异步执行，失败不影响登录）
         final Long userId = user.getId();
         final String username = user.getUsername();
         CompletableFuture.runAsync(() -> {
@@ -269,64 +235,49 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
             } catch (Exception e) {
                 log.error("登录日志记录失败（不影响登录），userId={}, error={}", userId, e.getMessage());
             }
-        }, asyncExecutor);   //传自定义线程池
+        }, asyncExecutor);
 
         return loginResponseDto;
     }
 
-
-    /** 模拟实现：仅打日志。真实项目在此对接钉钉 / 企业微信 / 短信等告警通道 */
     private void sendAlertNotification(String message, String username) {
         log.error("【告警】{}，username={}", message, username);
     }
 
-
-    // 用户登出
     @Override
     public void logout(String token) {
         String username = jwtUtil.getUsernameFromToken(token);
 
-        // 2. 将 Token 加入黑名单（失效时间设为 Token 剩余有效期）
         jwtUtil.addToBlacklist(token);
 
-        // 3. 删除 Redis 中的用户权限/状态缓存，辅助操作，失败可降级
         try {
             redisTemplate.delete(LOGIN_USER + ":" + username);
         } catch (RedisConnectionFailureException | RedisCommandTimeoutException e) {
             log.error("登出时删除Redis登录缓存失败，降级处理，用户token已加入黑名单，登出有效", e);
-
         }
         log.info("用户登出成功，username={}", username);
-
     }
     @Override
     public LoginResponseDto refreshToken(String token) {
         log.info("开始刷新Token");
 
-        // 去掉 "Bearer " 前缀（AuthController 直接透传了 Authorization 头，未 strip）
         token = jwtUtil.removeTokenPrefix(token);
 
         try {
             String username = jwtUtil.getUsernameFromToken(token);
 
-            // 2. 核心并发防护：将旧 Token 立即加入黑名单
-            // 这样即使有第二个并发请求进来，也会在第一步 validateToken 时被拦截
             jwtUtil.addToBlacklist(token);
             log.debug("旧Token已加入黑名单: {}", username);
 
-            // 3. 查询用户最新信息（确保权限等信息是最新的）
             User user = userMapper.selectByUsername(username);
             if (user == null) {
                 throw new BusinessException("用户不存在");
             }
 
-            // 4. 获取最新权限
             List<String> permissionsList = userMapper.selectPermissionsByUsername(user.getUsername());
 
-            // 5. 生成新 Token
             String newToken = jwtUtil.generateToken(user.getId(), user.getUsername(), permissionsList);
 
-            // 6. 更新 Redis 中的登录状态缓存（如果有）
             Map<String, Object> cacheData = new HashMap<>();
             cacheData.put("status", user.getStatus());
             cacheData.put("permissions", permissionsList);
@@ -334,12 +285,11 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
                 redisTemplate.opsForValue().set(LOGIN_USER + ":" + username, cacheData, LOGIN_USER_HOURS, TimeUnit.HOURS);
             } catch (RedisConnectionFailureException | RedisCommandTimeoutException e) {
                 log.error("刷新token时更新Redis登录缓存失败", e);
-                // 抛出业务异常，不会返回新token给前端
+
                 throw new BusinessException("令牌刷新失败，系统异常，请稍后重试");
             }
             log.info("刷新Token成功，username={}", username);
             return new LoginResponseDto(newToken, user);
-
         } catch (BusinessException e) {
             throw e;
         } catch (Exception e) {
@@ -348,7 +298,6 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         }
     }
 
-    // 根据ID获取用户信息
     @Override
     public UserInfoDto getUserInfo(Long userId) {
         log.debug("获取用户信息，userId={}", userId);
@@ -371,20 +320,16 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
     public boolean changePassword(String username, String oldPassword, String newPassword) {
         log.info("开始修改密码，username={}", username);
 
-        // 1. 查询用户
         User user = userMapper.selectByUsername(username);
         if (user == null) {
             throw new BusinessException("用户不存在");
         }
 
-        // 2. 验证旧密码
         boolean matchResult = passwordEncoder.matches(oldPassword, user.getPassword());
         if (!matchResult) {
             throw new BusinessException("原密码错误");
         }
 
-        // 使用 CAS 原子更新密码
-        // 只有当密码还是旧密码时才更新（防止并发修改覆盖）
         String encodedNewPassword = passwordEncoder.encode(newPassword);
 
         int rows = userMapper.updatePasswordWithCas(
@@ -402,7 +347,6 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         return true;
     }
 
-
     @Override
 
     public String changAvatar(String token, MultipartFile file) {
@@ -411,7 +355,6 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         String username = jwtUtil.getUsernameFromToken(token);
         log.debug("修改头像，username={}", username);
 
-        // 1. 校验扩展名（放在生成文件名之前，否则无扩展名会 substring(-1) 崩溃）
         String originFilename = file.getOriginalFilename();
         if (originFilename == null || !isValidImageType(originFilename)) {
             log.warn("头像修改失败：文件名缺失或类型不支持，filename={}", originFilename);
@@ -419,14 +362,12 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         }
         String ext = originFilename.substring(originFilename.lastIndexOf(".") + 1).toLowerCase();
 
-        // 2. 校验文件大小（与 application.yml 的 max-file-size 保持一致）
         long fileSize = file.getSize();
         if (fileSize > MAX_AVATAR_SIZE) {
             log.warn("头像修改失败：文件大小超限，size={} bytes", fileSize);
             throw new BusinessException("文件大小不能超过5MB");
         }
 
-        // 3. 读入字节（后面校验与压缩都基于同一份字节，避免多次读流）
         byte[] rawBytes;
         try {
             rawBytes = file.getBytes();
@@ -435,9 +376,6 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
             throw new BusinessException("文件读取失败");
         }
 
-        // 4. 校验文件内容是否为真实图片（防把任意文件改名为 .jpg 绕过扩展名校验）
-        //    ImageIO.read 会抛 IOException，必须在此捕获 —— 校验失败要给出
-        //    「不是有效图片」这种可读提示，而不是让它冒泡成 500。
         try {
             if (ImageIO.read(new ByteArrayInputStream(rawBytes)) == null) {
                 log.warn("头像修改失败：文件内容不是有效图片，filename={}", originFilename);
@@ -448,30 +386,19 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
             throw new BusinessException("文件内容不是有效图片，请上传真实图片");
         }
 
-        // 5. 压缩（2026-10-18 新增）
-        //
-        // ⚠️ 这里是「用户头像」的真实上传路径（/user/avatar → changAvatar）。
-        //    之前只给 /upload/image（后台商品图）加了压缩，导致：
-        //      · 头像仍然原样落盘（线上实测 1.33MB / 1.6MB 单个文件）
-        //      · 服务在境外、国内吞吐约 60KB/s ⇒ 一个头像要传 20 秒以上
-        //    两个上传入口必须用同一套压缩逻辑，否则修了一条、另一条照旧。
         ImageCompressor.Result compressed =
                 ImageCompressor.compress(rawBytes, "." + ext, ImageCompressor.MAX_EDGE_AVATAR);
 
-        // 压缩后格式可能变化（不带透明的大 PNG 会转 JPEG），扩展名必须跟着改，
-        // 否则 nginx 会按 .png 返回错误的 Content-Type
         String finalExt = compressed.changed
                 ? compressed.extension.substring(1)
                 : ext;
 
-        // 6. 生成唯一文件名（去掉 UUID 连字符）
         String filename = UUID.randomUUID().toString().replace("-", "") + "." + finalExt;
 
         log.info("头像处理：原始 {} bytes → 上传 {} bytes，changed={}，尺寸={}x{}",
                 rawBytes.length, compressed.bytes.length, compressed.changed,
                 compressed.width, compressed.height);
 
-        // 7. 上传文件到OSS（未配 AccessKey 时自动降级写本地 uploads）
         String url;
         try (InputStream in = new ByteArrayInputStream(compressed.bytes)) {
             url = aliOssUtil.uploadFile(filename, in);
@@ -481,7 +408,6 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
             throw new BusinessException("文件上传失败");
         }
 
-        // 6. 修改数据库用户头像
         userMapper.updateAvatarByUsername(url, username);
 
         log.info("头像修改成功，username={}, url={}", username, url);
@@ -515,14 +441,12 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
                 adminUserPageDto.getUsername(),
                 adminUserPageDto.getStatus());
 
-        // 分页参数
         int pageNum = adminUserPageDto.getPageNum();
         int pageSize = adminUserPageDto.getPageSize();
         Page<User> page = new Page<>(pageNum, pageSize);
 
         QueryWrapper<User> wrapper = new QueryWrapper<>();
 
-        // 用户名模糊查询
         String username = adminUserPageDto.getUsername();
         if (StringUtils.hasText(username)) {
             if (!username.matches(USERNAME)) {
@@ -533,7 +457,6 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
             log.debug("添加用户名模糊查询条件：username like '{}%'", username);
         }
 
-        // 状态筛选
         Integer status = adminUserPageDto.getStatus();
         if (status != null) {
             if (status != 0 && status != 1) {
@@ -553,20 +476,16 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         return listUsers(p);
     }
 
-    // 封号（并发安全版）
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void banUser(Long userId) {
         log.info("开始封号，targetUserId={}", userId);
 
-        // 1. 查询当前状态
         User user = userMapper.selectStatusById(userId);
         if (user == null) {
             throw new BusinessException("被封用户不存在");
         }
 
-        // 使用 CAS 原子更新
-        // 只有当状态还是 ENABLED 时才更新为 DISABLED
         int rows = userMapper.updateStatusWithCas(
                 userId,
                 UserAccountStatus.DISABLED.getCode(),
@@ -578,13 +497,11 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
             throw new BusinessException("用户状态已被其他管理员修改或者本身已被封号");
         }
 
-        // 4. 清理 Redis 缓存（强制下线）
         redisTemplate.delete(LOGIN_USER + ":" + user.getUsername());
 
         log.info("封号成功：userId={}, username={}", userId, user.getUsername());
     }
 
-    // 解封（并发安全版）
     @Override
     public void unbanUser(Long userId) {
         log.info("开始解封，targetUserId={}", userId);
@@ -594,8 +511,6 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
             throw new BusinessException("解封用户不存在");
         }
 
-        // 核心修复：使用 CAS 原子更新
-        // 只有当状态还是 DISABLED 时才更新为 ENABLED
         int rows = userMapper.updateStatusWithCas(
                 userId,
                 UserAccountStatus.ENABLED.getCode(),
@@ -624,18 +539,16 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
 
         String encodedPassword = passwordEncoder.encode(newPassword);
 
-        // CAS原子：更新密码 + 设置临时标记，单条SQL
         int rows = userMapper.resetPasswordCas(userId, encodedPassword);
         if(rows == 0){
             throw new BusinessException("重置密码失败，用户状态发生变化，请重试");
         }
 
-        // 4. 清理 Redis 缓存（强制下线，安全核心步骤，不可降级）
         try {
             redisTemplate.delete(LOGIN_USER + ":" + user.getUsername());
         } catch (RedisConnectionFailureException | RedisCommandTimeoutException e) {
             log.error("重置密码：删除登录缓存失败，无法强制下线用户，userId={},username={}", userId, user.getUsername(), e);
-            // 自定义业务异常，返回友好提示给前端
+
             throw new BusinessException("重置密码失败，当前无法踢除用户在线会话，请稍后重试");
         }
 
@@ -644,10 +557,9 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
     }
 
     private String randomPassword() {
-        // 字符池：去掉容易混淆的 O,0,1,l,I
         char[] chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789".toCharArray();
         SecureRandom random = new SecureRandom();
-        // 密码长度 8位，你可以改成 10、12
+
         int pwdLen = 8;
         StringBuilder sb = new StringBuilder(pwdLen);
         for (int i = 0; i < pwdLen; i++) {
@@ -657,7 +569,6 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         return sb.toString();
     }
 
-    // 强制修改密码
     @Override
     @Transactional(rollbackFor = Exception.class)
     public String forceChangePassword(UpdateUserPasswordDto updateUserPasswordDto) {
@@ -677,7 +588,6 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
             throw new BusinessException("该用户已被封禁");
         }
 
-        // 内存校验：用户传入的旧明文密码是否匹配数据库密文
         if (!passwordEncoder.matches(oldPassword, user.getPassword())) {
             log.warn("强制修改密码失败：旧密码错误，username={}", username);
             throw new BusinessException("旧密码错误");
@@ -685,7 +595,6 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
 
         String encodedNewPassword = passwordEncoder.encode(newPassword);
 
-        // 原子CAS更新：一条SQL同时修改 password + is_temp_password
         int updateRows = userMapper.updatePasswordAndTempFlagCasById(
                 user.getId(),
                 encodedNewPassword,
@@ -697,12 +606,8 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
             throw new BusinessException("用户信息已变更，请刷新重试");
         }
         return newPassword;
-
     }
 
-    // ---- 私有方法 ----
-
-    // 封装分页结果
     private PageVo<User> listUsers(Page<User> p) {
         List<User> userList = p.getRecords();
         long total = p.getTotal();
@@ -713,8 +618,6 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         return new PageVo<>(userList, total, pageNum, pages, pageSize);
     }
 
-
-    // 检查账号是否被锁定
     private void checkAccountLocked(String account) {
         String lockKey = LOGIN_LOCK + account;
         Boolean isLocked = redisTemplate.hasKey(lockKey);
@@ -726,32 +629,26 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         }
     }
 
-    // 记录登录失败
-    // 删掉 @Transactional，没有DB操作不需要事务
     public void recordLoginFail(String account) {
         String failKey = LOGIN_FAIL + account;
         Long failCount = 0L;
         boolean redisAvailable = true;
         try {
-            // 原子自增
             failCount = redisTemplate.opsForValue().increment(failKey);
         } catch (RedisConnectionFailureException e) {
             log.warn("登录失败计数Redis宕机，执行降级，放弃失败次数统计", e);
             redisAvailable = false;
         }
 
-        // Redis不可用，直接退出方法，不再执行后面所有Redis操作，也不抛出剩余次数提示
         if (!redisAvailable) {
             return;
         }
 
         if (failCount == 1) {
-            // 第一次失败，设置过期时间
             redisTemplate.expire(failKey, LOGIN_FAIL_MINUTES, TimeUnit.MINUTES);
         }
 
         if (failCount >= MAX_FAIL_COUNT) {
-            // 锁定账号
             String lockKey = LOGIN_LOCK + account;
             redisTemplate.opsForValue().set(lockKey, "locked",
                     LOGIN_LOCK_MINUTES, TimeUnit.MINUTES);
@@ -763,7 +660,6 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         throw new BusinessException("密码错误，还剩 " + remaining + " 次尝试机会");
     }
 
-    // 登录成功后清除失败记录
     private void clearLoginFail(String account) {
         String failKey = LOGIN_FAIL + account;
         log.info("登录成功，清除登录失败记录：account={}", account);

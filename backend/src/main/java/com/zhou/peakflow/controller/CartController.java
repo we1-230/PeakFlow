@@ -8,19 +8,12 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.web.bind.annotation.*;
 import java.util.List;
 
-
-/**
- * 购物车控制器
- */
 @Slf4j
 @RestController
 @RequestMapping("/cart")
 @RequiredArgsConstructor
 public class CartController extends BaseController {
-
     private final CartService cartService;
-
-
 
     @PostMapping("/add")
     public Result<Void> add(@RequestHeader("Authorization") String token,
@@ -66,7 +59,6 @@ public class CartController extends BaseController {
         return Result.success("清空成功");
     }
 
-    // 只读，无需限流
     @GetMapping("/list")
     public Result<List<Cart>> list(@RequestHeader("Authorization") String token) {
         log.info("获取购物车列表请求");
@@ -75,5 +67,4 @@ public class CartController extends BaseController {
         List<Cart> cartList = cartService.getCartList(userId);
         return Result.success(cartList);
     }
-
 }

@@ -22,31 +22,23 @@ import java.util.stream.Collectors;
 import static com.zhou.peakflow.constant.RedisKeyConstant.CART;
 import static com.zhou.peakflow.constant.RedisKeyConstant.CART_UNSELECTED;
 
-/**
- * 购物车服务实现（纯 Redis 版）
- */
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class CartServiceImpl implements CartService {
-
     private final StringRedisTemplate stringRedisTemplate;
     private final ProductService productService;
 
     private static final String LOG_PREFIX = "【购物车】";
 
-    // ---- 内部工具方法 ----
-
     private String getCartKey(Long userId) {
         return CART + userId;
     }
 
-    /** 「取消选中」商品集合的 Redis Key */
     private String getUnselectedKey(Long userId) {
         return CART_UNSELECTED + ":" + userId;
     }
 
-    /** 每次操作后刷新购物车过期时间（最后操作时间起 30 天） */
     private void refreshCartExpire(Long userId) {
         stringRedisTemplate.expire(getCartKey(userId),
                 CacheExpireConstants.CART_DAYS, TimeUnit.DAYS);
@@ -54,7 +46,6 @@ public class CartServiceImpl implements CartService {
                 CacheExpireConstants.CART_DAYS, TimeUnit.DAYS);
     }
 
-    /** 校验商品是否存在且已上架，返回商品实体 */
     private Product requireOnShelfProduct(Long productId) {
         Product product = productService.getProductDetail(productId);
         if (product == null) {
@@ -66,9 +57,6 @@ public class CartServiceImpl implements CartService {
         return product;
     }
 
-    // ---- 业务方法 ----
-
-    // 加入购物车
     @Override
     public void addToCart(Long userId, Long productId, Integer quantity) {
         log.info("{}加入购物车 | userId={} | productId={} | quantity={}",
@@ -84,10 +72,6 @@ public class CartServiceImpl implements CartService {
 
         Product product = requireOnShelfProduct(productId);
 
-        // 秒杀商品只能走秒杀通道下单（业务规则必须在服务端强制，不能只靠前端隐藏按钮，
-        // 否则任何直接调接口的客户端都能把秒杀商品塞进购物车）。
-        // 注意：必须在库存校验之前拦，否则秒杀商品 stock=0 会先命中「库存不足」，
-        // 给出「库存不足」这种误导性提示（2026-10-17 生产实测确认）。
         if (SeckillFlag.YES.getCode().equals(product.getIsSeckill())) {
             log.warn("{}拒绝加购秒杀商品 | userId={} | productId={}", LOG_PREFIX, userId, productId);
             throw new BusinessException("秒杀商品仅支持秒杀通道购买，不可加入购物车");
@@ -97,13 +81,7 @@ public class CartServiceImpl implements CartService {
         Long totalQty = stringRedisTemplate.opsForHash()
                 .increment(cartKey, productId.toString(), quantity);
 
-        // 库存不足：回滚本次增量
         if (product.getStock() != null && totalQty > product.getStock()) {
-            // 回滚必须区分「本次新增」与「累加失败」：
-            // 若该商品原本不在购物车里（totalQty - quantity <= 0），减回去会留下
-            // value=0 的幽灵字段 —— 它会出现在购物车列表里、并让角标计数虚增；
-            // 而列表的失效清理用的是 stock < quantity，对 0 不成立，永远清不掉。
-            // 所以这种情况要直接删除字段。
             if (totalQty - quantity <= 0) {
                 stringRedisTemplate.opsForHash().delete(cartKey, productId.toString());
             } else {
@@ -132,7 +110,6 @@ public class CartServiceImpl implements CartService {
 
         Product product = productService.getProductDetail(productId);
         if (product == null) {
-            // 商品已不存在，顺手清理购物车中的失效项
             stringRedisTemplate.opsForHash().delete(getCartKey(userId), productId.toString());
             throw new BusinessException(ResultCode.PRODUCT_NOT_FOUND);
         }
@@ -159,13 +136,12 @@ public class CartServiceImpl implements CartService {
         }
 
         stringRedisTemplate.opsForHash().delete(getCartKey(userId), productId.toString());
-        // 商品都删了，它的"取消选中"记录也没有意义了，顺手清掉避免脏数据堆积
+
         stringRedisTemplate.opsForSet().remove(getUnselectedKey(userId), productId.toString());
         refreshCartExpire(userId);
         log.info("{}删除商品成功", LOG_PREFIX);
     }
 
-    // 批量移除购物车商品（下单成功后清理）
     @Override
     public void removeProductsFromCart(Long userId, List<Long> productIds) {
         if (userId == null) {
@@ -186,7 +162,6 @@ public class CartServiceImpl implements CartService {
         log.info("{}批量移除购物车商品完成，实际删除={}", LOG_PREFIX, deleted);
     }
 
-    // 清空购物车
     @Override
     public void clearCart(Long userId) {
         log.info("{}清空购物车 | userId={}", LOG_PREFIX, userId);
@@ -214,13 +189,11 @@ public class CartServiceImpl implements CartService {
             return Collections.emptyList();
         }
 
-        // 读取"被手动取消选中"的商品，用于还原每个条目的 selected 状态
         Set<String> unselectedIds = stringRedisTemplate.opsForSet().members(getUnselectedKey(userId));
         if (unselectedIds == null) {
             unselectedIds = Collections.emptySet();
         }
 
-        // 批量查商品，避免逐个查询
         Set<Long> productIds = new HashSet<>();
         for (Object field : cartMap.keySet()) {
             productIds.add(Long.parseLong(field.toString()));
@@ -238,9 +211,7 @@ public class CartServiceImpl implements CartService {
             Integer quantity = Integer.parseInt(entry.getValue().toString());
 
             Product product = productMap.get(productId);
-            // quantity <= 0 也要判失效：历史版本在「加购时库存不足」的回滚里会留下
-            // value=0 的字段，而 stock < quantity 对 0 不成立，这类幽灵条目永远清不掉
-            // （会让购物车出现 0 件条目、角标计数虚增）。这里顺手清掉。
+
             if (quantity == null || quantity <= 0
                     || product == null
                     || ProductShelfStatus.OFF_SHELF.getCode().equals(product.getStatus())
@@ -257,19 +228,17 @@ public class CartServiceImpl implements CartService {
             cart.setImageUrl(product.getImage());
             cart.setPrice(product.getPrice());
             cart.setIsSeckill(product.getIsSeckill());
-            // 购物车默认全选；只有出现在「取消选中」集合里的商品才是未选中
+
             cart.setSelected(unselectedIds.contains(productId.toString()) ? 0 : 1);
             result.add(cart);
         }
 
-        // 清理失效商品
         if (!invalidFields.isEmpty()) {
             stringRedisTemplate.opsForHash().delete(cartKey, invalidFields.toArray());
             stringRedisTemplate.opsForSet().remove(getUnselectedKey(userId), invalidFields.toArray());
             log.info("{}清理失效商品，数量={}", LOG_PREFIX, invalidFields.size());
         }
 
-        // 按商品 ID 倒序（最近加入的靠前）
         result.sort((a, b) -> b.getProductId().compareTo(a.getProductId()));
 
         return result;
@@ -284,7 +253,6 @@ public class CartServiceImpl implements CartService {
             throw new BusinessException("参数不合法");
         }
 
-        // 商品必须真的在购物车里，防止无意义地为不存在的条目写选中态
         Boolean inCart = stringRedisTemplate.opsForHash()
                 .hasKey(getCartKey(userId), productId.toString());
         if (!Boolean.TRUE.equals(inCart)) {

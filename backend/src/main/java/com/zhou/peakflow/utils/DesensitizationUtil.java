@@ -1,14 +1,9 @@
 package com.zhou.peakflow.utils;
 
-/**
- * 敏感信息脱敏工具（用于日志输出与响应返回，避免明文泄露手机号 / 邮箱 / 证件号 / Token）
- */
 public final class DesensitizationUtil {
-
     private DesensitizationUtil() {
     }
 
-    /** 手机号脱敏：138****1234 */
     public static String maskPhone(String phone) {
         if (phone == null || phone.length() < 11) {
             return phone;
@@ -16,7 +11,6 @@ public final class DesensitizationUtil {
         return phone.replaceAll("(\\d{3})\\d{4}(\\d{4})", "$1****$2");
     }
 
-    /** 邮箱脱敏：a***b@example.com */
     public static String maskEmail(String email) {
         if (email == null || !email.contains("@")) {
             return email;
@@ -31,7 +25,6 @@ public final class DesensitizationUtil {
         return prefix + "***" + suffix + "@" + parts[1];
     }
 
-    /** 身份证号脱敏：1101**********1234 */
     public static String maskIdCard(String idCard) {
         if (idCard == null || idCard.length() < 18) {
             return idCard;
@@ -39,7 +32,6 @@ public final class DesensitizationUtil {
         return idCard.replaceAll("(\\d{4})\\d{10}(\\d{4})", "$1**********$2");
     }
 
-    /** 银行卡号脱敏：6212 **** **** 1234 */
     public static String maskBankCard(String cardNo) {
         if (cardNo == null || cardNo.length() < 16) {
             return cardNo;
@@ -47,7 +39,6 @@ public final class DesensitizationUtil {
         return cardNo.replaceAll("(\\d{4})\\d{8,12}(\\d{4})", "$1 **** **** $2");
     }
 
-    /** Token 脱敏：只保留前 6 位与后 4 位，过短时统一返回 *** */
     public static String maskToken(String token) {
         if (token == null || token.length() < 12) {
             return "***";

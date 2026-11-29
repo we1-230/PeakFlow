@@ -3,7 +3,6 @@ import lombok.Data;
 
 import java.time.LocalDateTime;
 
-/** 用户信息返回对象（不含密码等敏感字段） */
 @Data
 public class UserInfoDto {
     private Long id;

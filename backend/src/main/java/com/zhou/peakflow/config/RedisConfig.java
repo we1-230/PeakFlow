@@ -16,27 +16,19 @@ import org.springframework.data.redis.serializer.StringRedisSerializer;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 
-/**
- * RedisTemplate 装配：key 用 String、value 用 Jackson JSON，全局统一序列化器避免读写错位
- */
 @Slf4j
 @Configuration
 public class RedisConfig {
-
     @Bean
     public RedisTemplate<String, Object> redisTemplate(RedisConnectionFactory factory) {
-
         RedisTemplate<String, Object> template = new RedisTemplate<>();
         template.setConnectionFactory(factory);
 
-        // 使用StringRedisSerializer序列化key
         StringRedisSerializer stringSerializer = new StringRedisSerializer();
 
-        // 使用Jackson2JsonRedisSerializer序列化value
         Jackson2JsonRedisSerializer<Object> jsonSerializer = new Jackson2JsonRedisSerializer<>(Object.class);
         ObjectMapper om = new ObjectMapper();
 
-        // 配置LocalDateTime序列化格式
         JavaTimeModule javaTimeModule = new JavaTimeModule();
         DateTimeFormatter formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
         javaTimeModule.addSerializer(LocalDateTime.class, new LocalDateTimeSerializer(formatter));

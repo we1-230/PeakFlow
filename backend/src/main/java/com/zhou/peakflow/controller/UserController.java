@@ -21,21 +21,15 @@ import org.springframework.web.multipart.MultipartFile;
 import static com.zhou.peakflow.constant.CommonConstant.TOKEN_PREFIX;
 import static com.zhou.peakflow.enums.ResultCode.UNAUTHORIZED;
 
-/**
- * 用户信息控制器
- */
 @Slf4j
 @RestController
 @RequestMapping("/user")
 @RequiredArgsConstructor
 public class UserController extends BaseController {
-
     private final JwtUtil jwtUtil;
     private final UserService userService;
     private final UserLoginLogService userLoginLogService;
 
-
-    // 读接口，不需要严格限流
     @GetMapping("/info")
     public Result<UserInfoDto> getUserInfo(@RequestHeader("Authorization") String token) {
         log.info("获取用户信息请求");
@@ -55,7 +49,6 @@ public class UserController extends BaseController {
     public Result<Void> changePassword(
             @RequestHeader("Authorization") String token,
             @Valid @RequestBody ChangePasswordDto changePasswordDto) {
-
         log.info("修改密码请求");
 
         if (token != null && token.startsWith(TOKEN_PREFIX)) {

@@ -18,19 +18,15 @@ import org.springframework.web.bind.annotation.*;
 
 import javax.validation.Valid;
 
-/**
- * 秒杀控制器
- */
 @Slf4j
 @RestController
 @RequestMapping("/seckill")
 @RequiredArgsConstructor
 @Tag(name = "秒杀管理", description = "秒杀相关接口")
 public class SeckillOrderController extends BaseController {
-
     private final SeckillOrderService seckillOrderService;
 
-    // 秒杀下单（立即返回排队标识；限流在服务层三层统一处理，控制器保持轻薄）
+    // 秒杀下单：返回 requestId，订单由消费者异步落库，前端轮询结果
     @PostMapping("/order")
     @Operation(summary = "秒杀下单", description = "返回requestId用于轮询结果")
     public Result<String> seckill(@RequestHeader("Authorization") String token,
@@ -41,7 +37,6 @@ public class SeckillOrderController extends BaseController {
         return Result.success("队伍等待中", requestId);
     }
 
-    // 前端轮询查询秒杀结果（约 1 秒一次）
     @PostMapping("/result/{requestId}")
     @Operation(summary = "查询秒杀结果")
     public Result<SeckillResultVo> getSeckillResult(@PathVariable String requestId) {
@@ -51,7 +46,6 @@ public class SeckillOrderController extends BaseController {
             return Result.success("秒杀成功", result);
         }
         if (Integer.valueOf(SeckillResultVo.STATUS_FAIL).equals(status)) {
-            // 返回 200 让前端通过 data.status 判断，避免被 axios 拦截器当错误处理
             return Result.success("秒杀失败", result);
         }
         return Result.success("排队中", result);
@@ -91,7 +85,6 @@ public class SeckillOrderController extends BaseController {
         return Result.success("新增成功");
     }
 
-    // 会同时覆盖秒杀库存并同步 Redis；上下架另走 PUT /seckill/status/{id}
     @PreAuthorize("hasAuthority('seckill:manage')")
     @PutMapping("/update")
     @Operation(summary = "更新秒杀商品")
